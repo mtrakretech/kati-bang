@@ -22,6 +22,8 @@ const SELECTED: Color32 = Color32::from_rgb(57, 37, 34);
 const ACCENT: Color32 = Color32::from_rgb(255, 164, 113);
 const GOOD: Color32 = Color32::from_rgb(126, 211, 160);
 const ROW: f32 = 30.0;
+/// Zain's Arabic letters are drawn smaller than Plex's Latin at the same size.
+const ZAIN_SCALE: f32 = 1.12;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -40,25 +42,53 @@ const NAV: [(Page, &str); 4] = [
 
 pub fn configure(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    for (name, bytes) in [
+    // Latin text in IBM Plex; Kurdish and Arabic in Zain (Google Fonts). The Plex files
+    // are Latin-only subsets without the space, so Arabic-script text and the spaces
+    // between its words all come from Zain and keep their right-to-left word order.
+    let zain = egui::FontTweak {
+        scale: ZAIN_SCALE,
+        ..Default::default()
+    };
+    for (name, bytes, tweak) in [
         (
-            "IBM Plex Medium",
-            include_bytes!("../assets/IBMPlexSansArabic-Medium.ttf").as_slice(),
+            "Plex Medium",
+            include_bytes!("../assets/IBMPlexSansLatin-Medium.ttf").as_slice(),
+            None,
         ),
         (
-            "IBM Plex Bold",
-            include_bytes!("../assets/IBMPlexSansArabic-Bold.ttf").as_slice(),
+            "Plex Bold",
+            include_bytes!("../assets/IBMPlexSansLatin-Bold.ttf").as_slice(),
+            None,
+        ),
+        (
+            "Zain Regular",
+            include_bytes!("../assets/Zain-Regular.ttf").as_slice(),
+            Some(zain.clone()),
+        ),
+        (
+            "Zain Bold",
+            include_bytes!("../assets/Zain-Bold.ttf").as_slice(),
+            Some(zain),
         ),
     ] {
-        fonts
-            .font_data
-            .insert(name.into(), FontData::from_static(bytes).into());
+        let data = FontData::from_static(bytes);
+        let data = match tweak {
+            Some(tweak) => data.tweak(tweak),
+            None => data,
+        };
+        fonts.font_data.insert(name.into(), data.into());
     }
-    let family = fonts.families.entry(FontFamily::Proportional).or_default();
-    family.insert(0, "IBM Plex Medium".into());
-    let mut bold_fonts = vec!["IBM Plex Bold".into()];
-    bold_fonts.extend(family.iter().cloned());
-    fonts.families.insert(bold_family(), bold_fonts);
+    let defaults = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mut regular = vec!["Plex Medium".to_string(), "Zain Regular".to_string()];
+    regular.extend(defaults.iter().cloned());
+    let mut heavy = vec!["Plex Bold".to_string(), "Zain Bold".to_string()];
+    heavy.extend(defaults.iter().cloned());
+    fonts.families.insert(FontFamily::Proportional, regular);
+    fonts.families.insert(bold_family(), heavy);
     ctx.set_fonts(fonts);
     ctx.global_style_mut(|style| {
         style.visuals = egui::Visuals::dark();
@@ -317,9 +347,13 @@ impl App {
             }
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            if self.next.target > 0 {
+            if self.settings.show.sidebar_countdown && self.next.target > 0 {
                 let left = self.next.target - Utc::now().timestamp();
-                ui.label(heading(duration_text(left, true), 20.0, ACCENT));
+                ui.label(heading(
+                    duration_text(left, self.settings.show.seconds),
+                    20.0,
+                    ACCENT,
+                ));
                 ui.horizontal(|ui| {
                     ui.label(text(&self.next.time, 13.0, MUTED));
                     ui.label(text(&self.next.prayer, 13.0, MUTED));
@@ -335,13 +369,17 @@ impl App {
         let city = self.city();
         let day = city.day(today);
         let tomorrow = today.succ_opt().and_then(|date| city.day(date));
+        let show = self.settings.show.clone();
+        let twelve = self.settings.twelve_hour;
 
         // Header: city and change button.
         let mut change = false;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(heading("Today", 26.0, INK));
-                ui.label(text(today.format("%A, %d %B %Y").to_string(), 13.0, MUTED));
+                if show.header_date {
+                    ui.label(text(today.format("%A, %d %B %Y").to_string(), 13.0, MUTED));
+                }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
@@ -358,249 +396,265 @@ impl App {
         let city = self.city();
 
         // Dates card: Kurdish weekday, Kurdish Gregorian date, Hijri date.
-        let rect = card(ui, 74.0);
-        let painter = ui.painter();
-        let third = rect.width() / 3.0;
-        let label_y = rect.top() + 22.0;
-        let value_y = rect.top() + 49.0;
-        let columns = [
-            ("کۆچی", rect.left() + third * 0.5),
-            ("زایینی", rect.left() + third * 1.5),
-            ("ڕۆژ", rect.left() + third * 2.5),
-        ];
-        for (label, x) in columns {
-            painter.text(
-                pos2(x, label_y),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(12.0),
-                FAINT,
-            );
-        }
-        for i in 1..3 {
-            let x = rect.left() + third * i as f32;
-            painter.vline(x, rect.y_range().shrink(14.0), Stroke::new(1.0, EDGE));
-        }
-        if let Some(day) = day {
-            paint_hijri_at(
-                painter,
-                pos2(columns[0].1, value_y),
-                &day.hijri_date,
-                bold(16.0),
-                INK,
-            );
-            paint_kurdish_date(painter, pos2(columns[1].1, value_y), today, 16.0, INK);
-            let weekday = day
-                .weekday
-                .clone()
-                .unwrap_or_else(|| today.format("%A").to_string());
-            painter.text(
-                pos2(columns[2].1, value_y),
-                Align2::CENTER_CENTER,
-                weekday,
-                bold(18.0),
-                ACCENT,
-            );
-        } else {
-            painter.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "No saved timetable for today",
-                bold(15.0),
-                MUTED,
-            );
-        }
-        ui.add_space(10.0);
-
-        // Countdown hero with progress since the previous prayer.
-        let rect = card(ui, 150.0);
-        let painter = ui.painter();
-        let left = rect.left() + 20.0;
-        let right = rect.right() - 20.0;
-        if self.next.target > 0 {
-            let remaining = self.next.target - now.timestamp();
-            let target = DateTime::from_timestamp(self.next.target, 0).unwrap_or(now);
-            let is_tomorrow = target.with_timezone(&tz).date_naive() > today;
-            painter.text(
-                pos2(left, rect.top() + 18.0),
-                Align2::LEFT_TOP,
-                "Time until next prayer",
-                FontId::proportional(13.0),
-                MUTED,
-            );
-            painter.text(
-                pos2(left, rect.top() + 38.0),
-                Align2::LEFT_TOP,
-                duration_text(remaining, true),
-                bold(46.0),
-                INK,
-            );
-            painter.text(
-                pos2(right, rect.top() + 22.0),
-                Align2::RIGHT_TOP,
-                &self.next.prayer,
-                bold(28.0),
-                ACCENT,
-            );
-            let when = if is_tomorrow {
-                format!("Tomorrow at {}", self.next.time)
-            } else {
-                format!("Today at {}", self.next.time)
-            };
-            painter.text(
-                pos2(right, rect.top() + 66.0),
-                Align2::RIGHT_TOP,
-                when,
-                FontId::proportional(14.0),
-                MUTED,
-            );
-
-            // Previous prayer: the latest countdown prayer before now (yesterday..today).
-            let previous = [today.pred_opt(), Some(today)]
-                .into_iter()
-                .flatten()
-                .filter_map(|date| city.day(date).map(|day| (date, day)))
-                .flat_map(|(date, day)| {
-                    PRAYERS
-                        .iter()
-                        .filter(|(id, _)| *id != "sunrise")
-                        .filter_map(move |(id, label)| {
-                            instant(date, day, id, tz).map(|at| (at, *label))
-                        })
-                })
-                .filter(|(at, _)| *at <= now)
-                .max_by_key(|(at, _)| *at);
-            let bar = Rect::from_min_max(
-                pos2(left, rect.bottom() - 34.0),
-                pos2(right, rect.bottom() - 26.0),
-            );
-            painter.rect_filled(bar, 4.0, BACKGROUND);
-            if let Some((start, label)) = previous {
-                let total = (target - start).num_seconds().max(1) as f32;
-                let done = ((now - start).num_seconds() as f32 / total).clamp(0.0, 1.0);
-                let mut fill = bar;
-                fill.set_width(bar.width() * done);
-                painter.rect_filled(fill, 4.0, ACCENT);
-                let ago = format!("{} ago", duration_text((now - start).num_seconds(), false));
-                paint_parts(
-                    painter,
-                    pos2(left, rect.bottom() - 12.0),
-                    Align::Min,
-                    &[
-                        (&ago, FontId::proportional(12.0), FAINT),
-                        (label, FontId::proportional(12.0), FAINT),
-                    ],
-                );
+        if show.dates_card {
+            let rect = card(ui, 74.0);
+            let painter = ui.painter();
+            let third = rect.width() / 3.0;
+            let label_y = rect.top() + 22.0;
+            let value_y = rect.top() + 49.0;
+            let columns = [
+                ("کۆچی", rect.left() + third * 0.5),
+                ("زایینی", rect.left() + third * 1.5),
+                ("ڕۆژ", rect.left() + third * 2.5),
+            ];
+            for (label, x) in columns {
                 painter.text(
-                    pos2(right, rect.bottom() - 12.0),
-                    Align2::RIGHT_CENTER,
-                    format!("{:.0}%", done * 100.0),
+                    pos2(x, label_y),
+                    Align2::CENTER_CENTER,
+                    label,
                     FontId::proportional(12.0),
                     FAINT,
                 );
             }
-        } else {
-            painter.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "Next prayer unavailable for this date",
-                bold(18.0),
-                MUTED,
-            );
+            for i in 1..3 {
+                let x = rect.left() + third * i as f32;
+                painter.vline(x, rect.y_range().shrink(14.0), Stroke::new(1.0, EDGE));
+            }
+            if let Some(day) = day {
+                paint_hijri_at(
+                    painter,
+                    pos2(columns[0].1, value_y),
+                    &day.hijri_date,
+                    bold(16.0),
+                    INK,
+                );
+                paint_kurdish_date(painter, pos2(columns[1].1, value_y), today, 16.0, INK);
+                let weekday = day
+                    .weekday
+                    .clone()
+                    .unwrap_or_else(|| today.format("%A").to_string());
+                painter.text(
+                    pos2(columns[2].1, value_y),
+                    Align2::CENTER_CENTER,
+                    weekday,
+                    bold(18.0),
+                    ACCENT,
+                );
+            } else {
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "No saved timetable for today",
+                    bold(15.0),
+                    MUTED,
+                );
+            }
+            ui.add_space(10.0);
         }
-        ui.add_space(10.0);
+
+        // Countdown hero with progress since the previous prayer.
+        if show.countdown {
+            let rect = card(ui, 150.0);
+            let painter = ui.painter();
+            let left = rect.left() + 20.0;
+            let right = rect.right() - 20.0;
+            if self.next.target > 0 {
+                let remaining = self.next.target - now.timestamp();
+                let target = DateTime::from_timestamp(self.next.target, 0).unwrap_or(now);
+                let is_tomorrow = target.with_timezone(&tz).date_naive() > today;
+                painter.text(
+                    pos2(left, rect.top() + 18.0),
+                    Align2::LEFT_TOP,
+                    "Time until next prayer",
+                    FontId::proportional(13.0),
+                    MUTED,
+                );
+                painter.text(
+                    pos2(left, rect.top() + 38.0),
+                    Align2::LEFT_TOP,
+                    duration_text(remaining, show.seconds),
+                    bold(46.0),
+                    INK,
+                );
+                painter.text(
+                    pos2(right, rect.top() + 22.0),
+                    Align2::RIGHT_TOP,
+                    &self.next.prayer,
+                    bold(28.0),
+                    ACCENT,
+                );
+                let when = if is_tomorrow {
+                    format!("Tomorrow at {}", self.next.time)
+                } else {
+                    format!("Today at {}", self.next.time)
+                };
+                painter.text(
+                    pos2(right, rect.top() + 66.0),
+                    Align2::RIGHT_TOP,
+                    when,
+                    FontId::proportional(14.0),
+                    MUTED,
+                );
+
+                // Previous prayer: the latest countdown prayer before now (yesterday..today).
+                let previous = [today.pred_opt(), Some(today)]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|date| city.day(date).map(|day| (date, day)))
+                    .flat_map(|(date, day)| {
+                        PRAYERS
+                            .iter()
+                            .filter(|(id, _)| *id != "sunrise")
+                            .filter_map(move |(id, label)| {
+                                instant(date, day, id, tz).map(|at| (at, *label))
+                            })
+                    })
+                    .filter(|(at, _)| *at <= now)
+                    .max_by_key(|(at, _)| *at);
+                if show.progress {
+                    let bar = Rect::from_min_max(
+                        pos2(left, rect.bottom() - 34.0),
+                        pos2(right, rect.bottom() - 26.0),
+                    );
+                    painter.rect_filled(bar, 4.0, BACKGROUND);
+                    if let Some((start, label)) = previous {
+                        let total = (target - start).num_seconds().max(1) as f32;
+                        let done = ((now - start).num_seconds() as f32 / total).clamp(0.0, 1.0);
+                        let mut fill = bar;
+                        fill.set_width(bar.width() * done);
+                        painter.rect_filled(fill, 4.0, ACCENT);
+                        let ago =
+                            format!("{} ago", duration_text((now - start).num_seconds(), false));
+                        paint_parts(
+                            painter,
+                            pos2(left, rect.bottom() - 12.0),
+                            Align::Min,
+                            &[
+                                (&ago, FontId::proportional(12.0), FAINT),
+                                (label, FontId::proportional(12.0), FAINT),
+                            ],
+                        );
+                        painter.text(
+                            pos2(right, rect.bottom() - 12.0),
+                            Align2::RIGHT_CENTER,
+                            format!("{:.0}%", done * 100.0),
+                            FontId::proportional(12.0),
+                            FAINT,
+                        );
+                    }
+                }
+            } else {
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Next prayer unavailable for this date",
+                    bold(18.0),
+                    MUTED,
+                );
+            }
+            ui.add_space(10.0);
+        }
 
         // Prayer cards, right-to-left from Fajr.
-        ui.label(heading("Today's times", 16.0, INK));
-        let columns = if ui.available_width() >= 760.0 {
-            6
-        } else if ui.available_width() >= 470.0 {
-            3
-        } else {
-            2
-        };
-        let gap = 10.0;
-        let width = ui.available_width();
-        let cell_w = (width - gap * (columns - 1) as f32) / columns as f32;
-        let cell_h = 108.0;
-        let rows = PRAYERS.len().div_ceil(columns);
-        let (area, _) = ui.allocate_exact_size(
-            vec2(width, rows as f32 * (cell_h + gap) - gap),
-            Sense::hover(),
-        );
-        let painter = ui.painter();
-        let twelve = self.settings.twelve_hour;
-        for (index, (id, label)) in PRAYERS.iter().enumerate() {
-            let col = columns - 1 - index % columns;
-            let row = index / columns;
-            let cell = Rect::from_min_size(
-                pos2(
-                    area.left() + col as f32 * (cell_w + gap),
-                    area.top() + row as f32 * (cell_h + gap),
-                ),
-                vec2(cell_w, cell_h),
-            );
-            let at = day.and_then(|day| instant(today, day, id, tz));
-            let is_next = self.next.prayer == *label
-                && DateTime::from_timestamp(self.next.target, 0)
-                    .is_some_and(|t| t.with_timezone(&tz).date_naive() == today);
-            let passed = at.is_some_and(|at| at <= now);
-            let (fill, stroke) = if is_next {
-                (SELECTED, ACCENT)
+        let shown: Vec<_> = PRAYERS
+            .iter()
+            .filter(|(id, _)| show.sunrise || *id != "sunrise")
+            .collect();
+        if show.prayer_cards {
+            ui.label(heading("Today's times", 16.0, INK));
+            let columns = if ui.available_width() >= 760.0 {
+                shown.len()
+            } else if ui.available_width() >= 470.0 {
+                3
             } else {
-                (SURFACE, EDGE)
+                2
             };
-            painter.rect(
-                cell,
-                12.0,
-                fill,
-                Stroke::new(1.0, stroke),
-                egui::StrokeKind::Inside,
+            let gap = 10.0;
+            let width = ui.available_width();
+            let cell_w = (width - gap * (columns - 1) as f32) / columns as f32;
+            let cell_h = 108.0;
+            let rows = shown.len().div_ceil(columns);
+            let (area, _) = ui.allocate_exact_size(
+                vec2(width, rows as f32 * (cell_h + gap) - gap),
+                Sense::hover(),
             );
-            let ink = if passed { FAINT } else { INK };
-            painter.text(
-                pos2(cell.right() - 14.0, cell.top() + 12.0),
-                Align2::RIGHT_TOP,
-                *label,
-                bold(15.0),
-                if is_next { ACCENT } else { MUTED },
-            );
-            let main = day.map_or_else(|| "—".into(), |day| time_of(day, id, twelve));
-            painter.text(
-                pos2(cell.center().x, cell.top() + 56.0),
-                Align2::CENTER_CENTER,
-                main,
-                bold(24.0),
-                ink,
-            );
-            let status = match at {
-                _ if *id == "sunrise" && !passed => ("Sunrise · not a prayer".to_string(), FAINT),
-                Some(_) if is_next => (
-                    format!(
-                        "Next · in {}",
-                        duration_text(self.next.target - now.timestamp(), false)
+            let painter = ui.painter();
+            for (index, (id, label)) in shown.iter().enumerate() {
+                let col = columns - 1 - index % columns;
+                let row = index / columns;
+                let cell = Rect::from_min_size(
+                    pos2(
+                        area.left() + col as f32 * (cell_w + gap),
+                        area.top() + row as f32 * (cell_h + gap),
                     ),
-                    ACCENT,
-                ),
-                Some(_) if passed => ("Passed".to_string(), FAINT),
-                Some(at) => (
-                    format!("In {}", duration_text((at - now).num_seconds(), false)),
-                    GOOD,
-                ),
-                None => ("No time".to_string(), FAINT),
-            };
-            painter.text(
-                pos2(cell.center().x, cell.bottom() - 18.0),
-                Align2::CENTER_CENTER,
-                status.0,
-                FontId::proportional(12.0),
-                status.1,
-            );
+                    vec2(cell_w, cell_h),
+                );
+                let at = day.and_then(|day| instant(today, day, id, tz));
+                let is_next = self.next.prayer == *label
+                    && DateTime::from_timestamp(self.next.target, 0)
+                        .is_some_and(|t| t.with_timezone(&tz).date_naive() == today);
+                let passed = at.is_some_and(|at| at <= now);
+                let (fill, stroke) = if is_next {
+                    (SELECTED, ACCENT)
+                } else {
+                    (SURFACE, EDGE)
+                };
+                painter.rect(
+                    cell,
+                    12.0,
+                    fill,
+                    Stroke::new(1.0, stroke),
+                    egui::StrokeKind::Inside,
+                );
+                let ink = if passed { FAINT } else { INK };
+                painter.text(
+                    pos2(cell.right() - 14.0, cell.top() + 12.0),
+                    Align2::RIGHT_TOP,
+                    *label,
+                    bold(15.0),
+                    if is_next { ACCENT } else { MUTED },
+                );
+                let main = day.map_or_else(|| "—".into(), |day| time_of(day, id, twelve));
+                painter.text(
+                    pos2(cell.center().x, cell.top() + 56.0),
+                    Align2::CENTER_CENTER,
+                    main,
+                    bold(24.0),
+                    ink,
+                );
+                let status = match at {
+                    _ if *id == "sunrise" && !passed => {
+                        ("Sunrise · not a prayer".to_string(), FAINT)
+                    }
+                    Some(_) if is_next => (
+                        format!(
+                            "Next · in {}",
+                            duration_text(self.next.target - now.timestamp(), false)
+                        ),
+                        ACCENT,
+                    ),
+                    Some(_) if passed => ("Passed".to_string(), FAINT),
+                    Some(at) => (
+                        format!("In {}", duration_text((at - now).num_seconds(), false)),
+                        GOOD,
+                    ),
+                    None => ("No time".to_string(), FAINT),
+                };
+                painter.text(
+                    pos2(cell.center().x, cell.bottom() - 18.0),
+                    Align2::CENTER_CENTER,
+                    status.0,
+                    FontId::proportional(12.0),
+                    status.1,
+                );
+            }
+            ui.add_space(12.0);
         }
-        ui.add_space(12.0);
 
         // Tomorrow preview.
-        if let Some(next_day) = tomorrow {
+        if show.tomorrow
+            && let Some(next_day) = tomorrow
+        {
             let rect = card(ui, 64.0);
             let painter = ui.painter();
             painter.text(
@@ -704,14 +758,15 @@ impl App {
         let days = &self.city().months[month];
         let width = ui.available_width() - ui.spacing().scroll.bar_width;
         // Visual left-to-right: six times (Isha → Fajr), Hijri, weekday, date.
-        let full = width >= 700.0;
-        let medium = width >= 540.0;
+        let show = self.settings.show.clone();
+        let full = width >= 760.0 && show.hijri_column;
+        let medium = width >= 540.0 && show.weekday_column;
         let mut fractions = vec![1.0; 6];
         if full {
-            fractions.push(2.0);
+            fractions.push(2.4);
         }
         if medium {
-            fractions.push(1.3);
+            fractions.push(1.6);
         }
         fractions.push(1.0);
         let sum = fractions.iter().sum::<f32>();
@@ -786,7 +841,7 @@ impl App {
                 ui.painter().rect_filled(row, 0.0, fill);
                 let base = if current || anomaly {
                     ACCENT
-                } else if day.date < today {
+                } else if show.dim_past && day.date < today {
                     MUTED
                 } else {
                     INK
@@ -822,7 +877,11 @@ impl App {
                         Align2::CENTER_CENTER,
                         weekday,
                         font.clone(),
-                        if friday && !current { GOOD } else { base },
+                        if show.highlight_friday && friday && !current {
+                            GOOD
+                        } else {
+                            base
+                        },
                     );
                 }
                 let center = pos2(row.left() + x.next().unwrap(), row.center().y);
@@ -1013,7 +1072,8 @@ impl App {
                         if active { ACCENT } else { MUTED },
                     );
                     let next = city.next(now);
-                    if next.target > 0 && row.width() > 420.0 {
+                    if self.settings.show.city_next_prayer && next.target > 0 && row.width() > 420.0
+                    {
                         let tz_note = city.tz().name().to_string();
                         paint_parts(
                             painter,
@@ -1044,158 +1104,405 @@ impl App {
 
     fn settings_page(&mut self, ui: &mut Ui) {
         ui.label(heading("Settings", 25.0, INK));
-        ui.add_space(10.0);
-        let before = self.settings.clone();
-
-        // Taskbar.
-        section(ui, "Taskbar (GNOME panel)");
-        let preview = self.panel_preview(ui);
-        let panel = &mut self.settings.panel;
+        ui.add_space(6.0);
+        // Tab bar.
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut panel.show_icon, "Icon");
-            ui.checkbox(&mut panel.show_city, "City");
-            ui.checkbox(&mut panel.show_prayer, "Prayer name");
-            ui.checkbox(&mut panel.show_time, "Prayer time");
-            ui.checkbox(&mut panel.show_remaining, "Time remaining");
-            ui.add_enabled(
-                panel.show_remaining,
-                egui::Checkbox::new(&mut panel.show_left_word, "“left” word"),
-            );
-        });
-        ui.add_enabled_ui(panel.show_remaining, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(text("Remaining as", 13.0, MUTED));
-                ui.selectable_value(&mut panel.remaining, Remaining::Clock, "10:36");
-                ui.selectable_value(&mut panel.remaining, Remaining::Words, "10h 36m");
-                ui.selectable_value(&mut panel.remaining, Remaining::Minutes, "636 min");
-            });
-        });
-        let _ = preview;
-        ui.label(text(
-            "Left-click the panel item to open Kati Bang; right-click for Show and Quit.",
-            12.0,
-            FAINT,
-        ));
-        ui.add_space(14.0);
-
-        // Notifications.
-        section(ui, "Prayer notifications");
-        let notify = &mut self.settings.notify;
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut notify.enabled, "Show notifications");
-            ui.add_enabled(
-                notify.enabled,
-                egui::Checkbox::new(&mut notify.sound, "Play a sound"),
-            );
-        });
-        let mut test = false;
-        ui.add_enabled_ui(notify.enabled, |ui| {
-            egui::Grid::new("alerts")
-                .num_columns(3)
-                .spacing([28.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label(text("Prayer", 12.0, FAINT));
-                    ui.label(text("At the time", 12.0, FAINT));
-                    ui.label(text("Reminder before", 12.0, FAINT));
-                    ui.end_row();
-                    for (id, label) in PRAYERS {
-                        let alert = notify.alerts.entry(id.to_string()).or_default();
-                        ui.horizontal(|ui| {
-                            ui.label(heading(label, 15.0, INK));
-                            ui.label(text(crate::ticker::english(id), 12.0, FAINT));
-                        });
-                        ui.checkbox(&mut alert.at_time, "");
-                        ui.horizontal(|ui| {
-                            let mut on = alert.before > 0;
-                            if ui.checkbox(&mut on, "").changed() {
-                                alert.before = if on { 10 } else { 0 };
-                            }
-                            if on {
-                                ui.add(
-                                    egui::DragValue::new(&mut alert.before)
-                                        .range(1..=180)
-                                        .speed(0.2)
-                                        .suffix(" min before"),
-                                );
-                                for minutes in [5, 10, 15, 30] {
-                                    if ui.small_button(format!("{minutes}")).clicked() {
-                                        alert.before = minutes;
-                                    }
-                                }
-                            }
-                        });
-                        ui.end_row();
-                    }
-                });
-            if ui.button("Send a test notification").clicked() {
-                test = true;
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (tab, label) in SETTINGS_TABS {
+                let active = self.settings_tab == tab;
+                let button = Button::new(text(label, 14.0, if active { ACCENT } else { MUTED }))
+                    .fill(if active { SELECTED } else { SURFACE })
+                    .stroke(Stroke::new(1.0, if active { ACCENT } else { EDGE }))
+                    .corner_radius(8.0)
+                    .min_size(vec2(0.0, 32.0));
+                if ui.add(button).clicked() {
+                    self.settings_tab = tab;
+                }
             }
         });
-        if test {
-            let sound = self.settings.notify.sound;
-            let summary = format!("{} · {}", self.next.prayer, self.next.time);
-            std::thread::spawn(move || {
-                if let Ok(connection) = zbus::blocking::Connection::session() {
-                    crate::ticker::notify(
-                        &connection,
-                        &summary,
-                        "This is how prayer notifications will look.",
-                        sound,
-                    );
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(8.0);
+        let before = self.settings.clone();
+        match self.settings_tab {
+            SettingsTab::Taskbar => self.settings_taskbar(ui),
+            SettingsTab::Notifications => self.settings_notifications(ui),
+            SettingsTab::Visibility => self.settings_visibility(ui),
+            SettingsTab::Appearance => self.settings_appearance(ui),
+            SettingsTab::Window => self.settings_window(ui),
+            SettingsTab::Data => self.settings_data(ui),
+        }
+        if self.settings != before {
+            self.save_settings();
+        }
+        if !self.message.is_empty() {
+            ui.add_space(8.0);
+            ui.label(text(&self.message, 13.0, ACCENT));
+        }
+        ui.add_space(20.0);
+    }
+
+    fn settings_taskbar(&mut self, ui: &mut Ui) {
+        group(
+            ui,
+            "Preview",
+            "Exactly what the GNOME panel shows now.",
+            |ui| {
+                self.panel_preview(ui);
+            },
+        );
+        let panel = &mut self.settings.panel;
+        group(
+            ui,
+            "Show in the panel",
+            "Turn each part of the panel label on or off.",
+            |ui| {
+                switch(ui, &mut panel.show_icon, "Kati Bang icon");
+                switch(ui, &mut panel.show_city, "City name");
+                switch(ui, &mut panel.show_prayer, "Next prayer name");
+                switch(ui, &mut panel.show_time, "Next prayer time");
+                switch(ui, &mut panel.show_remaining, "Time remaining");
+                ui.add_enabled_ui(panel.show_remaining, |ui| {
+                    switch(ui, &mut panel.show_left_word, "Add the word “left”");
+                });
+            },
+        );
+        group(
+            ui,
+            "Time remaining format",
+            "How the countdown is written in the panel.",
+            |ui| {
+                ui.add_enabled_ui(panel.show_remaining, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(
+                            &mut panel.remaining,
+                            Remaining::Clock,
+                            "10:36  (h:mm)",
+                        );
+                        ui.selectable_value(&mut panel.remaining, Remaining::Words, "10h 36m");
+                        ui.selectable_value(&mut panel.remaining, Remaining::Minutes, "636 min");
+                    });
+                });
+            },
+        );
+        let mut reset = false;
+        group(
+            ui,
+            "Panel item",
+            "Left-click opens Kati Bang. Right-click shows a menu with Show and Quit completely.",
+            |ui| {
+                reset = ui.button("Reset panel settings").clicked();
+            },
+        );
+        if reset {
+            self.settings.panel = Default::default();
+        }
+    }
+
+    fn settings_notifications(&mut self, ui: &mut Ui) {
+        let notify = &mut self.settings.notify;
+        group(
+            ui,
+            "Notifications",
+            "Shown by the desktop even while the Kati Bang window is closed.",
+            |ui| {
+                switch(ui, &mut notify.enabled, "Prayer notifications");
+                ui.add_enabled_ui(notify.enabled, |ui| {
+                    switch(ui, &mut notify.sound, "Play a sound")
+                });
+            },
+        );
+        let mut tests: Vec<(String, String)> = Vec::new();
+        let city = self.city().id.clone();
+        let upcoming = self.shared.lock().unwrap().upcoming.clone();
+        let tz = self.city().tz();
+        let twelve = self.settings.twelve_hour;
+        let notify = &mut self.settings.notify;
+        group(
+            ui,
+            "Per prayer",
+            "At the prayer time, and an optional reminder some minutes before. Use Test to see each one.",
+            |ui| {
+                ui.add_enabled_ui(notify.enabled, |ui| {
+                    egui::Grid::new("alerts")
+                        .num_columns(5)
+                        .spacing([20.0, 10.0])
+                        .min_row_height(30.0)
+                        .show(ui, |ui| {
+                            for header in [
+                                "Prayer",
+                                "At the time",
+                                "Reminder",
+                                "Minutes before",
+                                "Test",
+                            ] {
+                                ui.label(text(header, 12.0, FAINT));
+                            }
+                            ui.end_row();
+                            for (id, label) in PRAYERS {
+                                let alert = notify.alerts.entry(id.to_string()).or_default();
+                                ui.horizontal(|ui| {
+                                    ui.label(heading(label, 16.0, INK));
+                                    ui.label(text(crate::ticker::english(id), 12.0, FAINT));
+                                });
+                                switch(ui, &mut alert.at_time, "");
+                                let mut on = alert.before > 0;
+                                if switch(ui, &mut on, "") {
+                                    alert.before = if on { 10 } else { 0 };
+                                }
+                                ui.add_enabled_ui(on, |ui| {
+                                    ui.horizontal(|ui| {
+                                        if on {
+                                            ui.add(
+                                                egui::DragValue::new(&mut alert.before)
+                                                    .range(1..=180)
+                                                    .speed(0.2)
+                                                    .suffix(" min"),
+                                            );
+                                        } else {
+                                            ui.label(text("off", 13.0, FAINT));
+                                        }
+                                        for minutes in [5, 10, 15, 30] {
+                                            if ui.small_button(format!("{minutes}")).clicked() {
+                                                alert.before = minutes;
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.horizontal(|ui| {
+                                    let next = upcoming.iter().find(|item| item.id == id);
+                                    let time = next.map_or_else(
+                                        || "—".into(),
+                                        |item| {
+                                            crate::ticker::clock(
+                                                item.target,
+                                                tz,
+                                                twelve,
+                                                item.source_time.as_deref(),
+                                            )
+                                        },
+                                    );
+                                    if ui
+                                        .button("Test")
+                                        .on_hover_text("Notification at the prayer time")
+                                        .clicked()
+                                    {
+                                        tests.push((
+                                            format!("{label} · {time}"),
+                                            format!(
+                                                "It is time for {} in {city}.",
+                                                crate::ticker::english(id)
+                                            ),
+                                        ));
+                                    }
+                                    if ui
+                                        .button("Test reminder")
+                                        .on_hover_text("Reminder before the prayer")
+                                        .clicked()
+                                    {
+                                        let minutes = alert.before.max(10);
+                                        tests.push((
+                                            format!("{label} · {time}"),
+                                            format!(
+                                                "{} in {minutes} minutes in {city}.",
+                                                crate::ticker::english(id)
+                                            ),
+                                        ));
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                });
+            },
+        );
+        let mut all = None;
+        group(ui, "Quick actions", "", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("All at the time").clicked() {
+                    all = Some((true, None));
+                }
+                if ui.button("All 10 minutes before").clicked() {
+                    all = Some((true, Some(10)));
+                }
+                if ui.button("No reminders before").clicked() {
+                    all = Some((true, Some(0)));
+                }
+                if ui.button("Turn all off").clicked() {
+                    all = Some((false, Some(0)));
                 }
             });
-        }
-        ui.label(text("Notifications work while the window is closed, as long as Kati Bang runs in the background.", 12.0, FAINT));
-        ui.add_space(14.0);
-
-        // Display.
-        section(ui, "Display");
-        ui.horizontal(|ui| {
-            ui.label(text("Time format", 13.0, MUTED));
-            ui.selectable_value(&mut self.settings.twelve_hour, false, "24-hour");
-            ui.selectable_value(&mut self.settings.twelve_hour, true, "12-hour");
         });
-        ui.horizontal(|ui| {
-            ui.label(text("Interface size", 13.0, MUTED));
+        if let Some((at_time, before)) = all {
+            for (id, alert) in self.settings.notify.alerts.iter_mut() {
+                if id != "sunrise" || !at_time {
+                    alert.at_time = at_time;
+                }
+                if let Some(before) = before {
+                    alert.before = if id == "sunrise" && before > 0 {
+                        alert.before
+                    } else {
+                        before
+                    };
+                }
+            }
+        }
+        if !tests.is_empty() {
+            let sound = self.settings.notify.sound;
+            std::thread::spawn(move || {
+                if let Ok(connection) = zbus::blocking::Connection::session() {
+                    for (summary, body) in tests {
+                        crate::ticker::notify(&connection, &summary, &body, sound);
+                    }
+                }
+            });
+            self.message = "Test notification sent.".into();
+        }
+    }
+
+    fn settings_visibility(&mut self, ui: &mut Ui) {
+        let show = &mut self.settings.show;
+        group(
+            ui,
+            "Today page",
+            "Choose which parts of the Today page are shown.",
+            |ui| {
+                switch(ui, &mut show.header_date, "English date under the title");
+                switch(
+                    ui,
+                    &mut show.dates_card,
+                    "Dates card (Hijri, Kurdish date, weekday)",
+                );
+                switch(ui, &mut show.countdown, "Countdown card");
+                ui.add_enabled_ui(show.countdown, |ui| {
+                    switch(ui, &mut show.seconds, "Seconds in the countdown");
+                    switch(ui, &mut show.progress, "Progress since the previous prayer");
+                });
+                switch(ui, &mut show.prayer_cards, "Today's prayer cards");
+                ui.add_enabled_ui(show.prayer_cards, |ui| {
+                    switch(ui, &mut show.sunrise, "Sunrise card")
+                });
+                switch(ui, &mut show.tomorrow, "Tomorrow's times");
+            },
+        );
+        group(
+            ui,
+            "Monthly timetable",
+            "Columns and highlights in the month table.",
+            |ui| {
+                switch(ui, &mut show.hijri_column, "Hijri date column");
+                switch(ui, &mut show.weekday_column, "Weekday column");
+                switch(ui, &mut show.dim_past, "Dim past days");
+                switch(ui, &mut show.highlight_friday, "Highlight Fridays");
+            },
+        );
+        group(ui, "Elsewhere", "", |ui| {
+            switch(
+                ui,
+                &mut show.sidebar_countdown,
+                "Countdown at the bottom of the sidebar",
+            );
+            switch(
+                ui,
+                &mut show.city_next_prayer,
+                "Next prayer in the city list",
+            );
+        });
+        let mut reset = false;
+        group(ui, "", "", |ui| {
+            reset = ui.button("Show everything").clicked()
+        });
+        if reset {
+            self.settings.show = Default::default();
+        }
+    }
+
+    fn settings_appearance(&mut self, ui: &mut Ui) {
+        group(
+            ui,
+            "Time format",
+            "Used in the app, the panel and notifications.",
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.settings.twelve_hour, false, "24-hour  (17:48)");
+                    ui.selectable_value(
+                        &mut self.settings.twelve_hour,
+                        true,
+                        "12-hour  (05:48 PM)",
+                    );
+                });
+            },
+        );
+        group(ui, "Interface size", "Scale text and controls.", |ui| {
             let mut follow = self.settings.zoom.is_none();
-            if ui
-                .checkbox(&mut follow, "Follow desktop text size")
-                .changed()
-            {
+            if switch(ui, &mut follow, "Follow the desktop text size") {
                 self.settings.zoom = if follow { None } else { Some(self.zoom) };
             }
             if let Some(zoom) = &mut self.settings.zoom {
                 ui.add(
                     egui::Slider::new(zoom, 0.8..=1.6)
                         .step_by(0.05)
-                        .show_value(true),
+                        .text("scale"),
                 );
+            } else {
+                ui.label(text(
+                    format!("Desktop text scale: {:.2}×", self.zoom),
+                    13.0,
+                    FAINT,
+                ));
             }
         });
-        ui.add_space(14.0);
+        group(ui, "Fonts", "", |ui| {
+            ui.label(text(
+                "Kurdish and Arabic: Zain (Google Fonts) · Latin: IBM Plex Sans",
+                13.0,
+                MUTED,
+            ));
+            ui.label(heading(
+                "کاتەکانی بانگ  بەیانی  نیوەڕۆ  عەسر  مەغریب  عیشاء",
+                18.0,
+                INK,
+            ));
+        });
+    }
 
-        // Window and startup.
-        section(ui, "Window and startup");
-        ui.checkbox(
-            &mut self.settings.close_to_background,
-            "Closing the window keeps Kati Bang running in the background",
-        );
+    fn settings_window(&mut self, ui: &mut Ui) {
+        group(ui, "Window", "", |ui| {
+            switch(
+                ui,
+                &mut self.settings.close_to_background,
+                "Closing the window keeps Kati Bang running in the background",
+            );
+            ui.label(text(
+                "Needed for the panel countdown and notifications. Use Quit to stop completely.",
+                12.0,
+                FAINT,
+            ));
+        });
         let mut autostart = self.dirs.autostart().exists();
-        if ui
-            .checkbox(&mut autostart, "Start in the background at login")
-            .changed()
-            && let Err(error) = self.dirs.set_autostart(autostart)
-        {
+        let mut changed = false;
+        group(ui, "Startup", "", |ui| {
+            changed = switch(ui, &mut autostart, "Start in the background at login");
+        });
+        if changed && let Err(error) = self.dirs.set_autostart(autostart) {
             self.message = format!("Could not change start-at-login · {error}");
         }
-        ui.add_space(14.0);
-
-        if self.settings != before {
-            self.save_settings();
+        let mut quit = false;
+        group(
+            ui,
+            "Quit",
+            "Stops the countdown and notifications until you open Kati Bang again or log in.",
+            |ui| {
+                quit = ui.button("Quit Kati Bang completely").clicked();
+            },
+        );
+        if quit {
+            let ctx = ui.ctx().clone();
+            self.quit(&ctx);
         }
+    }
 
-        // Data.
-        section(ui, "Timetable data");
+    fn settings_data(&mut self, ui: &mut Ui) {
         let city = self.city();
         let first = city
             .months
@@ -1263,47 +1570,47 @@ impl App {
                 self.schedule.countries().len()
             ),
         ));
-        egui::Grid::new("data-grid")
-            .num_columns(2)
-            .spacing([24.0, 6.0])
-            .show(ui, |ui| {
-                for (label, value) in rows {
-                    ui.label(text(label, 13.0, MUTED));
-                    ui.label(text(value, 13.0, INK));
-                    ui.end_row();
-                }
-            });
-        ui.add_space(6.0);
+        rows.push(("Version", env!("CARGO_PKG_VERSION").into()));
+        group(ui, "Timetable data", "", |ui| {
+            egui::Grid::new("data-grid")
+                .num_columns(2)
+                .spacing([24.0, 8.0])
+                .show(ui, |ui| {
+                    for (label, value) in rows {
+                        ui.label(text(label, 13.0, MUTED));
+                        ui.label(text(value, 13.0, INK));
+                        ui.end_row();
+                    }
+                });
+        });
         if !self.city().calculated() {
             let refreshing = self.refreshing.contains(&self.city().id);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !refreshing,
-                        Button::new(if refreshing {
-                            "Refreshing…"
-                        } else {
-                            "Refresh timetable"
-                        }),
-                    )
-                    .clicked()
-                {
-                    self.refresh();
-                }
-                ui.hyperlink_to("Open the source timetable", &self.city().source_url);
-            });
+            let mut refresh = false;
+            let url = self.city().source_url.clone();
+            group(
+                ui,
+                "Update",
+                "Download the latest timetable for this city.",
+                |ui| {
+                    ui.horizontal(|ui| {
+                        refresh = ui
+                            .add_enabled(
+                                !refreshing,
+                                Button::new(if refreshing {
+                                    "Refreshing…"
+                                } else {
+                                    "Refresh timetable"
+                                }),
+                            )
+                            .clicked();
+                        ui.hyperlink_to("Open the source timetable", url);
+                    });
+                },
+            );
+            if refresh {
+                self.refresh();
+            }
         }
-        if !self.message.is_empty() {
-            ui.label(text(&self.message, 13.0, ACCENT));
-        }
-        ui.add_space(14.0);
-        ui.separator();
-        ui.add_space(4.0);
-        if ui.button("Quit Kati Bang completely").clicked() {
-            let ctx = ui.ctx().clone();
-            self.quit(&ctx);
-        }
-        ui.add_space(20.0);
     }
 
     /// The panel label, drawn piece by piece in the same left-to-right order.
@@ -1360,10 +1667,95 @@ impl App {
                     }
                 });
             });
-        ui.label(text("Preview", 12.0, FAINT));
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum SettingsTab {
+    Taskbar,
+    Notifications,
+    Visibility,
+    Appearance,
+    Window,
+    Data,
+}
+
+const SETTINGS_TABS: [(SettingsTab, &str); 6] = [
+    (SettingsTab::Taskbar, "Taskbar"),
+    (SettingsTab::Notifications, "Notifications"),
+    (SettingsTab::Visibility, "Visibility"),
+    (SettingsTab::Appearance, "Appearance"),
+    (SettingsTab::Window, "Window & startup"),
+    (SettingsTab::Data, "Data & about"),
+];
+
+/// A titled card grouping related settings.
+fn group(ui: &mut Ui, title: &str, hint: &str, add: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(SURFACE)
+        .stroke(Stroke::new(1.0, EDGE))
+        .corner_radius(12.0)
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !title.is_empty() {
+                ui.label(heading(title, 16.0, INK));
+            }
+            if !hint.is_empty() {
+                ui.label(text(hint, 12.5, FAINT));
+            }
+            if !title.is_empty() || !hint.is_empty() {
+                ui.add_space(6.0);
+            }
+            add(ui);
+        });
+    ui.add_space(10.0);
+}
+
+/// An on/off toggle switch with a label. Returns true when changed.
+fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let size = vec2(38.0, 20.0);
+        let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+        if response.clicked() {
+            *on = !*on;
+            changed = true;
+            response.mark_changed();
+        }
+        let t = ui.ctx().animate_bool_responsive(response.id, *on);
+        let enabled = ui.is_enabled();
+        let track = if *on {
+            ACCENT.gamma_multiply(0.85)
+        } else {
+            EDGE
+        };
+        let track = if enabled {
+            track
+        } else {
+            track.gamma_multiply(0.4)
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 10.0, track);
+        let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
+        painter.circle_filled(
+            pos2(x, rect.center().y),
+            7.5,
+            if enabled { INK } else { MUTED },
+        );
+        if !label.is_empty() {
+            let label = ui.label(text(label, 14.0, if enabled { INK } else { FAINT }));
+            if label.interact(Sense::click()).clicked() && enabled {
+                *on = !*on;
+                changed = true;
+            }
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    });
+    changed
+}
+
+#[allow(dead_code)]
 fn section(ui: &mut Ui, title: &str) {
     ui.label(heading(title, 15.0, INK));
     ui.add_space(2.0);

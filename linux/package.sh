@@ -10,9 +10,9 @@ trap 'rm -rf -- "$temporary"' EXIT
 staging="$temporary/$name"
 mkdir -p "$staging"/{assets,linux,scripts,target/release} dist
 install -m755 target/release/kati-bang "$staging/target/release/kati-bang"
-install -m755 linux/install.sh "$staging/linux/install.sh"
+install -m755 linux/install.sh linux/uninstall.sh "$staging/linux/"
 install -m755 scripts/scrape_prayer_times.py "$staging/scripts/scrape_prayer_times.py"
-install -m644 assets/{kati-bang.png,OFL.txt} "$staging/assets/"
+install -m644 assets/{kati-bang.png,OFL.txt,Zain-OFL.txt,Zain-Regular.ttf,Zain-Bold.ttf} "$staging/assets/"
 cp -R linux/extension "$staging/linux/extension"
 tar -czf "dist/$name.tar.gz" -C "$temporary" "$name"
 (

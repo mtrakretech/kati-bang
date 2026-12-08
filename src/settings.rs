@@ -98,6 +98,47 @@ impl Notify {
     }
 }
 
+/// What the window shows. Every part can be hidden.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Visibility {
+    pub header_date: bool,
+    pub dates_card: bool,
+    pub countdown: bool,
+    pub seconds: bool,
+    pub progress: bool,
+    pub prayer_cards: bool,
+    pub sunrise: bool,
+    pub tomorrow: bool,
+    pub sidebar_countdown: bool,
+    pub hijri_column: bool,
+    pub weekday_column: bool,
+    pub dim_past: bool,
+    pub highlight_friday: bool,
+    pub city_next_prayer: bool,
+}
+
+impl Default for Visibility {
+    fn default() -> Self {
+        Self {
+            header_date: true,
+            dates_card: true,
+            countdown: true,
+            seconds: true,
+            progress: true,
+            prayer_cards: true,
+            sunrise: true,
+            tomorrow: true,
+            sidebar_countdown: true,
+            hijri_column: true,
+            weekday_column: true,
+            dim_past: true,
+            highlight_friday: true,
+            city_next_prayer: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -108,6 +149,7 @@ pub struct Settings {
     pub zoom: Option<f32>,
     pub panel: Panel,
     pub notify: Notify,
+    pub show: Visibility,
 }
 
 impl Default for Settings {
@@ -118,6 +160,7 @@ impl Default for Settings {
             zoom: None,
             panel: Panel::default(),
             notify: Notify::default(),
+            show: Visibility::default(),
         }
     }
 }

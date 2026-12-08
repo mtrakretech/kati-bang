@@ -12,6 +12,11 @@ install -Dm755 "$binary" "$prefix/bin/kati-bang"
 install -Dm755 "$root/scripts/scrape_prayer_times.py" "$prefix/share/kati-bang/scrape_prayer_times.py"
 install -Dm644 "$root/assets/kati-bang.png" "$data_home/icons/hicolor/256x256/apps/$app_id.png"
 install -Dm644 "$root/assets/OFL.txt" "$prefix/share/kati-bang/OFL.txt"
+install -Dm644 "$root/assets/Zain-OFL.txt" "$prefix/share/kati-bang/Zain-OFL.txt"
+# Zain is used by the panel label (the app embeds its own copy).
+install -Dm644 "$root/assets/Zain-Regular.ttf" "$data_home/fonts/Zain/Zain-Regular.ttf"
+install -Dm644 "$root/assets/Zain-Bold.ttf" "$data_home/fonts/Zain/Zain-Bold.ttf"
+command -v fc-cache >/dev/null && fc-cache -f "$data_home/fonts" >/dev/null || true
 
 mkdir -p "$data_home/applications"
 escaped="${prefix//\\/\\\\}"

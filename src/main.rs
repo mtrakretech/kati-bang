@@ -176,6 +176,7 @@ struct App {
     quitting: bool,
     zoom: f32,
     country: String,
+    settings_tab: ui::SettingsTab,
 }
 
 struct Dirs {
@@ -446,11 +447,17 @@ impl App {
             return;
         };
         let frame = ctx.cumulative_frame_nr();
+        use ui::{Page, SettingsTab as Tab};
         let pages = [
-            ui::Page::Today,
-            ui::Page::Month,
-            ui::Page::Cities,
-            ui::Page::Settings,
+            (Page::Today, Tab::Taskbar),
+            (Page::Month, Tab::Taskbar),
+            (Page::Cities, Tab::Taskbar),
+            (Page::Settings, Tab::Taskbar),
+            (Page::Settings, Tab::Notifications),
+            (Page::Settings, Tab::Visibility),
+            (Page::Settings, Tab::Appearance),
+            (Page::Settings, Tab::Window),
+            (Page::Settings, Tab::Data),
         ];
         let step = (frame / 20) as usize;
         if step >= pages.len() {
@@ -458,7 +465,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         } else {
-            self.page = pages[step];
+            (self.page, self.settings_tab) = pages[step];
             if frame % 20 == 15 {
                 let path = dir.join(format!("page-{step}.png"));
                 ctx.request_screenshot(move |image| {
@@ -641,6 +648,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 shared,
                 quitting: false,
                 country: String::new(),
+                settings_tab: ui::SettingsTab::Taskbar,
                 zoom: settings::system_text_scale(),
             };
             app.country = app.city().country.clone();

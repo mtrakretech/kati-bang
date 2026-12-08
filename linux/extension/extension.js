@@ -45,6 +45,8 @@ export default class KatiBangExtension extends Extension {
         const label = new St.Label({text: 'Kati Bang', y_align: Clutter.ActorAlign.CENTER});
         // The text is built left-to-right by the app; stop RTL detection from reordering it.
         label.set_text_direction(Clutter.TextDirection.LTR);
+        // Kurdish in Zain, Latin in the panel's usual font.
+        label.set_style('font-family: "Cantarell", "Zain", sans-serif; font-feature-settings: "tnum";');
         label.clutter_text.set_text_direction(Clutter.TextDirection.LTR);
         box.add_child(icon);
         box.add_child(label);
