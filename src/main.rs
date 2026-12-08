@@ -188,6 +188,7 @@ struct App {
     zoom: f32,
     country: String,
     settings_tab: ui::SettingsTab,
+    dbus: Connection,
 }
 
 struct Dirs {
@@ -291,6 +292,21 @@ impl App {
         if let Err(error) = self.settings.save(&self.dirs.settings_file()) {
             self.message = format!("Could not save settings · {error}");
         }
+    }
+
+    fn continue_in_background(&mut self) {
+        let _ = self.dbus.release_name(APP_ID);
+        if let Ok(executable) = std::env::current_exe() {
+            let _ = std::process::Command::new(executable)
+                .arg("--background")
+                .env_remove("KATI_BANG_TEST_CLOSE")
+                .env_remove("KATI_BANG_SNAPSHOT")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+        std::process::exit(0);
     }
 
     pub fn quit(&mut self, ctx: &egui::Context) {
@@ -417,8 +433,10 @@ impl eframe::App for App {
             && self.settings.close_to_background
             && !self.quitting
         {
+            // Wayland does not let an app hide its own window, so hand over to a fresh
+            // hidden instance (which keeps the panel, tray and notifications) and exit.
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.continue_in_background();
         }
         let zoom = self.settings.zoom.unwrap_or(self.zoom);
         if (ctx.zoom_factor() - zoom).abs() > 0.001 {
@@ -454,6 +472,13 @@ impl eframe::App for App {
 impl App {
     /// Development aid: `KATI_BANG_SNAPSHOT=dir` saves a PNG of every page, then quits.
     fn snapshot(&mut self, ctx: &egui::Context) {
+        // `KATI_BANG_TEST_CLOSE=1`: press the window's Close after a moment.
+        if std::env::var_os("KATI_BANG_TEST_CLOSE").is_some() {
+            if ctx.cumulative_frame_nr() == 30 {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            ctx.request_repaint();
+        }
         let Some(dir) = std::env::var_os("KATI_BANG_SNAPSHOT").map(PathBuf::from) else {
             return;
         };
@@ -473,6 +498,7 @@ impl App {
         let step = (frame / 20) as usize;
         if step >= pages.len() {
             if frame % 20 == 10 {
+                self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         } else {
@@ -667,6 +693,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 quitting: false,
                 country: String::new(),
                 settings_tab: ui::SettingsTab::Taskbar,
+                dbus,
                 zoom: settings::system_text_scale(),
             };
             app.country = app.city().country.clone();

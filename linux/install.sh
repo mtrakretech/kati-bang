@@ -50,6 +50,16 @@ if [[ ${XDG_CURRENT_DESKTOP:-} == *GNOME* ]] && command -v gnome-extensions >/de
     trap 'rm -rf -- "$temporary"' EXIT
     gnome-extensions pack "$root/linux/extension" --out-dir="$temporary"
     gnome-extensions install --force "$temporary/$extension.shell-extension.zip"
+    # A previous "gnome-extensions disable" puts the UUID on the disabled list, which
+    # overrides enabled-extensions; take it off so the panel item actually loads.
+    gjs -c '
+        const settings = new imports.gi.Gio.Settings({schema_id: "org.gnome.shell"});
+        const uuid = ARGV[0];
+        const disabled = settings.get_strv("disabled-extensions");
+        if (disabled.includes(uuid))
+            settings.set_strv("disabled-extensions", disabled.filter(item => item !== uuid));
+        imports.gi.Gio.Settings.sync();
+    ' "$extension" || true
     if ! gnome-extensions enable "$extension"; then
         gjs -c '
             const settings = new imports.gi.Gio.Settings({schema_id: "org.gnome.shell"});

@@ -23,7 +23,6 @@ done
 pkill -x kati-bang 2>/dev/null || true
 
 if command -v gnome-extensions >/dev/null; then
-    gnome-extensions disable "$extension" 2>/dev/null || true
     gnome-extensions uninstall "$extension" 2>/dev/null || true
 fi
 rm -rf -- "$data_home/gnome-shell/extensions/$extension"

@@ -280,10 +280,15 @@ impl App {
         let wide = ui.available_width() >= 850.0;
         let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
         let window = ui.max_rect();
+        let page_name = NAV
+            .iter()
+            .find(|(page, _)| *page == self.page)
+            .map_or("", |(_, name)| name);
+        let logo = self.logo.id();
         egui::Panel::top("window-title")
-            .exact_size(40.0)
+            .exact_size(TITLE_HEIGHT)
             .frame(Frame::new().fill(SIDEBAR))
-            .show(ui, |ui| title_bar(ui, maximized));
+            .show(ui, |ui| title_bar(ui, maximized, logo, page_name));
         if wide {
             egui::Panel::left("navigation")
                 .exact_size(190.0)
@@ -327,15 +332,7 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.add(egui::Image::from_texture((
-                self.logo.id(),
-                vec2(31.0, 31.0),
-            )));
-            ui.label(heading("Kati Bang", 17.0, INK));
-        });
-        ui.add_space(21.0);
+        ui.add_space(6.0);
         for (page, label) in NAV {
             let active = self.page == page;
             let button = Button::new(text(label, 14.0, if active { ACCENT } else { MUTED }))
@@ -1813,26 +1810,22 @@ fn paint_hijri(painter: &Painter, center: egui::Pos2, value: &str, font: FontId,
     }
 }
 
-fn title_bar(ui: &mut Ui, maximized: bool) {
+const TITLE_HEIGHT: f32 = 44.0;
+
+/// Client-side title bar: app identity on the left, the current page in the middle,
+/// and flat full-height window buttons on the right (close turns red on hover).
+fn title_bar(ui: &mut Ui, maximized: bool, logo: egui::TextureId, page: &str) {
     use egui::ViewportCommand;
-    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-    ui.painter()
-        .hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, EDGE));
-    let controls = [
-        ("Close", ViewportCommand::Close),
-        (
-            if maximized { "Restore" } else { "Maximize" },
-            ViewportCommand::Maximized(!maximized),
-        ),
-        ("Minimize", ViewportCommand::Minimized(true)),
-    ];
-    let hitbox = Rect::from_min_max(
-        bar.min + vec2(5.0, 5.0),
-        pos2(bar.right() - 113.0, bar.bottom()),
-    );
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), TITLE_HEIGHT), Sense::hover());
+    let button_w = 46.0;
+    let buttons = Rect::from_min_max(pos2(bar.right() - button_w * 3.0, bar.top()), bar.max);
+
+    // Drag anywhere that is not a button; double-click toggles maximize.
+    let drag_area =
+        Rect::from_min_max(bar.min + vec2(0.0, 4.0), pos2(buttons.left(), bar.bottom()));
     let drag = ui.interact(
-        hitbox,
-        ui.scope_id().with("window-drag"),
+        drag_area,
+        ui.scope_id().with("title-drag"),
         Sense::click_and_drag(),
     );
     if drag.double_clicked() {
@@ -1841,52 +1834,111 @@ fn title_bar(ui: &mut Ui, maximized: bool) {
     } else if drag.drag_started_by(egui::PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
     }
-    ui.painter().text(
-        bar.center(),
-        Align2::CENTER_CENTER,
+    if drag.secondary_clicked() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+    }
+
+    let painter = ui.painter();
+    painter.hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, EDGE));
+    let icon = Rect::from_center_size(pos2(bar.left() + 24.0, bar.center().y), vec2(22.0, 22.0));
+    painter.image(
+        logo,
+        icon,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    let name = painter.text(
+        pos2(icon.right() + 10.0, bar.center().y),
+        Align2::LEFT_CENTER,
         "Kati Bang",
-        FontId::new(14.0, bold_family()),
+        bold(14.0),
         INK,
     );
+    painter.text(
+        pos2(name.right() + 10.0, bar.center().y),
+        Align2::LEFT_CENTER,
+        "کاتەکانی بانگ",
+        FontId::proportional(14.0),
+        FAINT,
+    );
+    if !page.is_empty() {
+        painter.text(
+            bar.center(),
+            Align2::CENTER_CENTER,
+            page,
+            FontId::proportional(13.0),
+            MUTED,
+        );
+    }
+
+    // Window buttons, right to left: close, maximize/restore, minimize.
+    let controls = [
+        ("Close", ViewportCommand::Close),
+        (
+            if maximized { "Restore" } else { "Maximize" },
+            ViewportCommand::Maximized(!maximized),
+        ),
+        ("Minimize", ViewportCommand::Minimized(true)),
+    ];
     for (index, (label, command)) in controls.into_iter().enumerate() {
-        let center = pos2(bar.right() - 21.0 - index as f32 * 31.0, bar.center().y);
-        let rect = Rect::from_center_size(center, vec2(25.0, 25.0));
-        let control = ui
-            .interact(rect, ui.scope_id().with(label), Sense::click())
+        let rect = Rect::from_min_size(
+            pos2(bar.right() - button_w * (index + 1) as f32, bar.top()),
+            vec2(button_w, TITLE_HEIGHT - 1.0),
+        );
+        let response = ui
+            .interact(
+                rect,
+                ui.scope_id().with(("window-button", index)),
+                Sense::click(),
+            )
             .on_hover_text(label);
-        let fill = if control.hovered() && index == 0 {
-            Color32::from_rgb(143, 54, 61)
-        } else if control.hovered() {
-            EDGE
-        } else {
-            SURFACE
+        let hovered = response.hovered();
+        let pressed = response.is_pointer_button_down_on();
+        let (fill, ink) = match (index, hovered, pressed) {
+            (0, true, true) => (Color32::from_rgb(160, 30, 40), Color32::WHITE),
+            (0, true, false) => (Color32::from_rgb(196, 43, 28), Color32::WHITE),
+            (_, true, true) => (EDGE, INK),
+            (_, true, false) => (RAISED, INK),
+            _ => (Color32::TRANSPARENT, MUTED),
         };
         let painter = ui.painter();
-        let stroke = Stroke::new(1.15, INK);
-        painter.circle_filled(center, 12.5, fill);
+        painter.rect_filled(rect, 0.0, fill);
+        // Snap glyphs to the pixel grid so 1px lines stay crisp.
+        let c = pos2(
+            painter.round_to_pixel_center(rect.center().x),
+            painter.round_to_pixel_center(rect.center().y),
+        );
+        let stroke = Stroke::new(1.0, ink);
         match index {
             0 => {
-                painter.line_segment([center - vec2(3.5, 3.5), center + vec2(3.5, 3.5)], stroke);
-                painter.line_segment([center + vec2(-3.5, 3.5), center + vec2(3.5, -3.5)], stroke);
+                let d = 5.0;
+                painter.line_segment([c + vec2(-d, -d), c + vec2(d, d)], stroke);
+                painter.line_segment([c + vec2(-d, d), c + vec2(d, -d)], stroke);
+            }
+            1 if maximized => {
+                let back = Rect::from_min_size(c + vec2(-3.0, -6.0), vec2(9.0, 9.0));
+                let front = Rect::from_min_size(c + vec2(-6.0, -3.0), vec2(9.0, 9.0));
+                painter.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Middle);
+                painter.rect_filled(
+                    front,
+                    1.0,
+                    if fill == Color32::TRANSPARENT {
+                        SIDEBAR
+                    } else {
+                        fill
+                    },
+                );
+                painter.rect_stroke(front, 1.0, stroke, egui::StrokeKind::Middle);
             }
             1 => {
-                let square = Rect::from_center_size(center, vec2(8.0, 8.0));
-                if maximized {
-                    painter.rect_stroke(
-                        square.translate(vec2(2.0, -2.0)),
-                        1.0,
-                        stroke,
-                        egui::StrokeKind::Inside,
-                    );
-                }
-                painter.rect_filled(square, 1.0, fill);
-                painter.rect_stroke(square, 1.0, stroke, egui::StrokeKind::Inside);
+                let square = Rect::from_center_size(c, vec2(10.0, 10.0));
+                painter.rect_stroke(square, 1.0, stroke, egui::StrokeKind::Middle);
             }
             _ => {
-                painter.line_segment([center - vec2(4.0, 0.0), center + vec2(4.0, 0.0)], stroke);
+                painter.line_segment([c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)], stroke);
             }
         }
-        if control.clicked() {
+        if response.clicked() {
             ui.ctx().send_viewport_cmd(command);
         }
     }
