@@ -1,29 +1,38 @@
-use crate::{App, Event, schedule::PRAYERS};
-use chrono::{Datelike, NaiveDate, Utc};
+use crate::{
+    App, Event,
+    schedule::{Day, PRAYERS},
+};
+use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use chrono_tz::Asia::Baghdad;
 use eframe::egui::{
     self, Align, Align2, Button, Color32, FontData, FontFamily, FontId, Frame, Layout, Margin,
-    Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2,
+    Painter, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 
 const BACKGROUND: Color32 = Color32::from_rgb(14, 17, 23);
 const SIDEBAR: Color32 = Color32::from_rgb(20, 24, 32);
 const SURFACE: Color32 = Color32::from_rgb(25, 30, 40);
+const RAISED: Color32 = Color32::from_rgb(32, 38, 50);
 const INK: Color32 = Color32::from_rgb(239, 240, 246);
 const MUTED: Color32 = Color32::from_rgb(161, 172, 193);
+const FAINT: Color32 = Color32::from_rgb(110, 120, 140);
 const EDGE: Color32 = Color32::from_rgb(47, 55, 70);
 const SELECTED: Color32 = Color32::from_rgb(57, 37, 34);
 const ACCENT: Color32 = Color32::from_rgb(255, 164, 113);
+const GOOD: Color32 = Color32::from_rgb(126, 211, 160);
+const ROW: f32 = 30.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
     Today,
+    Month,
     Cities,
     Settings,
 }
 
-const NAV: [(Page, &str); 3] = [
-    (Page::Today, "Prayer times"),
+const NAV: [(Page, &str); 4] = [
+    (Page::Today, "Today"),
+    (Page::Month, "Monthly timetable"),
     (Page::Cities, "Cities"),
     (Page::Settings, "Settings"),
 ];
@@ -86,9 +95,146 @@ fn heading(value: impl Into<String>, size: f32, color: Color32) -> RichText {
     text(value, size, color).family(bold_family())
 }
 
+fn bold(size: f32) -> FontId {
+    FontId::new(size, bold_family())
+}
+
 fn month_step(year: i32, month: u32, step: i32) -> (i32, u32) {
     let index = year * 12 + month as i32 - 1 + step;
     (index.div_euclid(12), index.rem_euclid(12) as u32 + 1)
+}
+
+fn duration_text(seconds: i64, with_seconds: bool) -> String {
+    let seconds = seconds.max(0);
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if with_seconds {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else if h > 0 {
+        format!("{h}h {m}m")
+    } else {
+        format!("{}m", (seconds + 59) / 60)
+    }
+}
+
+/// Prayer time as shown to the user. In 12-hour mode the source's published value is used.
+fn time_of(day: &Day, id: &str, twelve: bool) -> String {
+    let Some(time) = day.times.get(id) else {
+        return "—".into();
+    };
+    if twelve {
+        let suffix = if time.format("%p").to_string() == "AM" {
+            "AM"
+        } else {
+            "PM"
+        };
+        let value = day
+            .source_times
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| time.format("%I:%M").to_string());
+        format!("{value} {suffix}")
+    } else {
+        time.format("%H:%M").to_string()
+    }
+}
+
+fn instant(date: NaiveDate, day: &Day, id: &str) -> Option<DateTime<Utc>> {
+    let time = day.times.get(id)?;
+    Baghdad
+        .from_local_datetime(&date.and_time(*time))
+        .single()
+        .map(|time| time.to_utc())
+}
+
+fn format_retrieved(value: &str) -> String {
+    DateTime::parse_from_rfc3339(value)
+        .map(|time| {
+            time.with_timezone(&Baghdad)
+                .format("%d %b %Y, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| value.into())
+}
+
+/// Paint pieces in visual left-to-right order, centred or anchored, so RTL words and
+/// numbers never get reordered by a renderer without bidi support.
+fn paint_parts(
+    painter: &Painter,
+    pos: egui::Pos2,
+    align: Align,
+    parts: &[(&str, FontId, Color32)],
+) -> f32 {
+    let galleys: Vec<_> = parts
+        .iter()
+        .map(|(part, font, color)| painter.layout_no_wrap((*part).into(), font.clone(), *color))
+        .collect();
+    let gap = 6.0;
+    let width = galleys.iter().map(|galley| galley.size().x).sum::<f32>()
+        + gap * galleys.len().saturating_sub(1) as f32;
+    let mut x = match align {
+        Align::Min => pos.x,
+        Align::Center => pos.x - width / 2.0,
+        Align::Max => pos.x - width,
+    };
+    for (galley, (_, _, color)) in galleys.into_iter().zip(parts) {
+        let size = galley.size();
+        painter.galley(pos2(x, pos.y - size.y / 2.0), galley, *color);
+        x += size.x + gap;
+    }
+    width
+}
+
+/// Sorani (Iraqi) Gregorian month names. The source swaps January and December, so the
+/// name is derived from the date rather than read from `source_date`.
+fn kurdish_month(month: u32) -> &'static str {
+    [
+        "کانونی دووەم",
+        "شوبات",
+        "ئازار",
+        "نیسان",
+        "ئایار",
+        "حوزەیران",
+        "تەممووز",
+        "ئاب",
+        "ئەیلوول",
+        "تشرینی یەکەم",
+        "تشرینی دووەم",
+        "کانونی یەکەم",
+    ][(month as usize + 11) % 12]
+}
+
+/// Day, Kurdish month and year painted right-to-left.
+fn paint_kurdish_date(
+    painter: &Painter,
+    pos: egui::Pos2,
+    date: NaiveDate,
+    size: f32,
+    color: Color32,
+) {
+    let day = format!("{:02}", date.day());
+    let year = date.year().to_string();
+    paint_parts(
+        painter,
+        pos,
+        Align::Center,
+        &[
+            (&year, FontId::proportional(size), color),
+            (kurdish_month(date.month()), bold(size), color),
+            (&day, FontId::proportional(size), color),
+        ],
+    );
+}
+
+fn card(ui: &mut Ui, height: f32) -> Rect {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().rect(
+        rect,
+        14.0,
+        SURFACE,
+        Stroke::new(1.0, EDGE),
+        egui::StrokeKind::Inside,
+    );
+    rect
 }
 
 impl App {
@@ -103,33 +249,9 @@ impl App {
             .show(ui, |ui| title_bar(ui, maximized));
         if wide {
             egui::Panel::left("navigation")
-                .exact_size(170.0)
+                .exact_size(190.0)
                 .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin::same(14)))
-                .show(ui, |ui| {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Image::from_texture((
-                            self.logo.id(),
-                            vec2(31.0, 31.0),
-                        )));
-                        ui.label(heading("Kati Bang", 17.0, INK));
-                    });
-                    ui.add_space(21.0);
-                    for (page, label) in NAV {
-                        let active = self.page == page;
-                        let button =
-                            Button::new(text(label, 14.0, if active { ACCENT } else { MUTED }))
-                                .min_size(vec2(ui.available_width(), 36.0))
-                                .fill(if active { SELECTED } else { SIDEBAR })
-                                .stroke(Stroke::NONE);
-                        if ui.add(button).clicked() {
-                            self.page = page;
-                        }
-                    }
-                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                        ui.label(text(&self.city().name_ckb, 15.0, MUTED));
-                    });
-                });
+                .show(ui, |ui| self.sidebar(ui));
         }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BACKGROUND).inner_margin(Margin::same(21)))
@@ -137,36 +259,29 @@ impl App {
                 if !wide {
                     ui.horizontal(|ui| {
                         for (page, label) in NAV {
+                            let label = if page == Page::Month { "Month" } else { label };
                             if ui.selectable_label(self.page == page, label).clicked() {
                                 self.page = page;
                             }
                         }
                     });
+                    ui.add_space(4.0);
                 }
                 match self.page {
                     Page::Today => {
-                        // Keep the timetable usable in short windows by scrolling the page.
-                        const TABLE_MIN: f32 = 240.0;
-                        let fixed = 236.0 + 96.0;
-                        if ui.available_height() >= fixed + TABLE_MIN {
-                            self.dashboard_header(ui, today);
-                            self.overview(ui, today);
-                            ui.add_space(10.0);
-                            self.timetable(ui, today, None);
-                        } else {
-                            ScrollArea::vertical()
-                                .id_salt("today-page")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    self.dashboard_header(ui, today);
-                                    self.overview(ui, today);
-                                    ui.add_space(10.0);
-                                    self.timetable(ui, today, Some(TABLE_MIN));
-                                });
-                        }
+                        ScrollArea::vertical()
+                            .id_salt("today-page")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.today_page(ui, today));
                     }
+                    Page::Month => self.month_page(ui, today),
                     Page::Cities => self.cities_page(ui),
-                    Page::Settings => self.settings_page(ui),
+                    Page::Settings => {
+                        ScrollArea::vertical()
+                            .id_salt("settings-page")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.settings_page(ui));
+                    }
                 }
             });
         if !maximized {
@@ -174,23 +289,568 @@ impl App {
         }
     }
 
-    fn dashboard_header(&mut self, ui: &mut Ui, today: NaiveDate) {
+    fn sidebar(&mut self, ui: &mut Ui) {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::from_texture((
+                self.logo.id(),
+                vec2(31.0, 31.0),
+            )));
+            ui.label(heading("Kati Bang", 17.0, INK));
+        });
+        ui.add_space(21.0);
+        for (page, label) in NAV {
+            let active = self.page == page;
+            let button = Button::new(text(label, 14.0, if active { ACCENT } else { MUTED }))
+                .min_size(vec2(ui.available_width(), 36.0))
+                .fill(if active { SELECTED } else { SIDEBAR })
+                .stroke(Stroke::NONE);
+            if ui.add(button).clicked() {
+                self.page = page;
+            }
+        }
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            if self.next.target > 0 {
+                let left = self.next.target - Utc::now().timestamp();
+                ui.label(heading(duration_text(left, true), 20.0, ACCENT));
+                ui.horizontal(|ui| {
+                    ui.label(text(&self.next.time, 13.0, MUTED));
+                    ui.label(text(&self.next.prayer, 13.0, MUTED));
+                });
+            }
+            ui.label(heading(&self.city().name_ckb, 15.0, INK));
+        });
+    }
+
+    fn today_page(&mut self, ui: &mut Ui, today: NaiveDate) {
+        let now = Utc::now();
+        let city = self.city();
+        let day = city.day(today);
+        let tomorrow = today.succ_opt().and_then(|date| city.day(date));
+
+        // Header: city and change button.
+        let mut change = false;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(heading("Prayer times", 26.0, INK));
+                ui.label(heading("Today", 26.0, INK));
                 ui.label(text(today.format("%A, %d %B %Y").to_string(), 13.0, MUTED));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .button(heading(&self.city().name_ckb, 15.0, ACCENT))
+                    .button(heading(city.id.as_str(), 14.0, ACCENT))
                     .on_hover_text("Change city")
                     .clicked()
                 {
-                    self.page = Page::Cities;
+                    change = true;
+                }
+                ui.label(heading(&city.name_ckb, 22.0, INK));
+            });
+        });
+        ui.add_space(6.0);
+        let city = self.city();
+
+        // Dates card: Kurdish weekday, Kurdish Gregorian date, Hijri date.
+        let rect = card(ui, 74.0);
+        let painter = ui.painter();
+        let third = rect.width() / 3.0;
+        let label_y = rect.top() + 22.0;
+        let value_y = rect.top() + 49.0;
+        let columns = [
+            ("کۆچی", rect.left() + third * 0.5),
+            ("زایینی", rect.left() + third * 1.5),
+            ("ڕۆژ", rect.left() + third * 2.5),
+        ];
+        for (label, x) in columns {
+            painter.text(
+                pos2(x, label_y),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(12.0),
+                FAINT,
+            );
+        }
+        for i in 1..3 {
+            let x = rect.left() + third * i as f32;
+            painter.vline(x, rect.y_range().shrink(14.0), Stroke::new(1.0, EDGE));
+        }
+        if let Some(day) = day {
+            paint_hijri_at(
+                painter,
+                pos2(columns[0].1, value_y),
+                &day.hijri_date,
+                bold(16.0),
+                INK,
+            );
+            paint_kurdish_date(painter, pos2(columns[1].1, value_y), today, 16.0, INK);
+            let weekday = day
+                .weekday
+                .clone()
+                .unwrap_or_else(|| today.format("%A").to_string());
+            painter.text(
+                pos2(columns[2].1, value_y),
+                Align2::CENTER_CENTER,
+                weekday,
+                bold(18.0),
+                ACCENT,
+            );
+        } else {
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "No saved timetable for today",
+                bold(15.0),
+                MUTED,
+            );
+        }
+        ui.add_space(10.0);
+
+        // Countdown hero with progress since the previous prayer.
+        let rect = card(ui, 150.0);
+        let painter = ui.painter();
+        let left = rect.left() + 20.0;
+        let right = rect.right() - 20.0;
+        if self.next.target > 0 {
+            let remaining = self.next.target - now.timestamp();
+            let target = DateTime::from_timestamp(self.next.target, 0).unwrap_or(now);
+            let is_tomorrow = target.with_timezone(&Baghdad).date_naive() > today;
+            painter.text(
+                pos2(left, rect.top() + 18.0),
+                Align2::LEFT_TOP,
+                "Time until next prayer",
+                FontId::proportional(13.0),
+                MUTED,
+            );
+            painter.text(
+                pos2(left, rect.top() + 38.0),
+                Align2::LEFT_TOP,
+                duration_text(remaining, true),
+                bold(46.0),
+                INK,
+            );
+            painter.text(
+                pos2(right, rect.top() + 22.0),
+                Align2::RIGHT_TOP,
+                &self.next.prayer,
+                bold(28.0),
+                ACCENT,
+            );
+            let when = if is_tomorrow {
+                format!("Tomorrow at {}", self.next.time)
+            } else {
+                format!("Today at {}", self.next.time)
+            };
+            painter.text(
+                pos2(right, rect.top() + 66.0),
+                Align2::RIGHT_TOP,
+                when,
+                FontId::proportional(14.0),
+                MUTED,
+            );
+
+            // Previous prayer: the latest countdown prayer before now (yesterday..today).
+            let previous = [today.pred_opt(), Some(today)]
+                .into_iter()
+                .flatten()
+                .filter_map(|date| city.day(date).map(|day| (date, day)))
+                .flat_map(|(date, day)| {
+                    PRAYERS
+                        .iter()
+                        .filter(|(id, _)| *id != "sunrise")
+                        .filter_map(move |(id, label)| {
+                            instant(date, day, id).map(|at| (at, *label))
+                        })
+                })
+                .filter(|(at, _)| *at <= now)
+                .max_by_key(|(at, _)| *at);
+            let bar = Rect::from_min_max(
+                pos2(left, rect.bottom() - 34.0),
+                pos2(right, rect.bottom() - 26.0),
+            );
+            painter.rect_filled(bar, 4.0, BACKGROUND);
+            if let Some((start, label)) = previous {
+                let total = (target - start).num_seconds().max(1) as f32;
+                let done = ((now - start).num_seconds() as f32 / total).clamp(0.0, 1.0);
+                let mut fill = bar;
+                fill.set_width(bar.width() * done);
+                painter.rect_filled(fill, 4.0, ACCENT);
+                let ago = format!("{} ago", duration_text((now - start).num_seconds(), false));
+                paint_parts(
+                    painter,
+                    pos2(left, rect.bottom() - 12.0),
+                    Align::Min,
+                    &[
+                        (&ago, FontId::proportional(12.0), FAINT),
+                        (label, FontId::proportional(12.0), FAINT),
+                    ],
+                );
+                painter.text(
+                    pos2(right, rect.bottom() - 12.0),
+                    Align2::RIGHT_CENTER,
+                    format!("{:.0}%", done * 100.0),
+                    FontId::proportional(12.0),
+                    FAINT,
+                );
+            }
+        } else {
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "Next prayer unavailable for this date",
+                bold(18.0),
+                MUTED,
+            );
+        }
+        ui.add_space(10.0);
+
+        // Prayer cards, right-to-left from Fajr.
+        ui.label(heading("Today's times", 16.0, INK));
+        let columns = if ui.available_width() >= 760.0 {
+            6
+        } else if ui.available_width() >= 470.0 {
+            3
+        } else {
+            2
+        };
+        let gap = 10.0;
+        let width = ui.available_width();
+        let cell_w = (width - gap * (columns - 1) as f32) / columns as f32;
+        let cell_h = 108.0;
+        let rows = PRAYERS.len().div_ceil(columns);
+        let (area, _) = ui.allocate_exact_size(
+            vec2(width, rows as f32 * (cell_h + gap) - gap),
+            Sense::hover(),
+        );
+        let painter = ui.painter();
+        let twelve = self.twelve_hour;
+        for (index, (id, label)) in PRAYERS.iter().enumerate() {
+            let col = columns - 1 - index % columns;
+            let row = index / columns;
+            let cell = Rect::from_min_size(
+                pos2(
+                    area.left() + col as f32 * (cell_w + gap),
+                    area.top() + row as f32 * (cell_h + gap),
+                ),
+                vec2(cell_w, cell_h),
+            );
+            let at = day.and_then(|day| instant(today, day, id));
+            let is_next = self.next.prayer == *label
+                && DateTime::from_timestamp(self.next.target, 0)
+                    .is_some_and(|t| t.with_timezone(&Baghdad).date_naive() == today);
+            let passed = at.is_some_and(|at| at <= now);
+            let (fill, stroke) = if is_next {
+                (SELECTED, ACCENT)
+            } else {
+                (SURFACE, EDGE)
+            };
+            painter.rect(
+                cell,
+                12.0,
+                fill,
+                Stroke::new(1.0, stroke),
+                egui::StrokeKind::Inside,
+            );
+            let ink = if passed { FAINT } else { INK };
+            painter.text(
+                pos2(cell.right() - 14.0, cell.top() + 12.0),
+                Align2::RIGHT_TOP,
+                *label,
+                bold(15.0),
+                if is_next { ACCENT } else { MUTED },
+            );
+            let main = day.map_or_else(|| "—".into(), |day| time_of(day, id, twelve));
+            painter.text(
+                pos2(cell.center().x, cell.top() + 56.0),
+                Align2::CENTER_CENTER,
+                main,
+                bold(24.0),
+                ink,
+            );
+            let status = match at {
+                _ if *id == "sunrise" && !passed => ("Sunrise · not a prayer".to_string(), FAINT),
+                Some(_) if is_next => (
+                    format!(
+                        "Next · in {}",
+                        duration_text(self.next.target - now.timestamp(), false)
+                    ),
+                    ACCENT,
+                ),
+                Some(_) if passed => ("Passed".to_string(), FAINT),
+                Some(at) => (
+                    format!("In {}", duration_text((at - now).num_seconds(), false)),
+                    GOOD,
+                ),
+                None => ("No time".to_string(), FAINT),
+            };
+            painter.text(
+                pos2(cell.center().x, cell.bottom() - 18.0),
+                Align2::CENTER_CENTER,
+                status.0,
+                FontId::proportional(12.0),
+                status.1,
+            );
+        }
+        ui.add_space(12.0);
+
+        // Tomorrow preview.
+        if let Some(next_day) = tomorrow {
+            let rect = card(ui, 64.0);
+            let painter = ui.painter();
+            painter.text(
+                pos2(rect.left() + 16.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                "Tomorrow",
+                bold(14.0),
+                MUTED,
+            );
+            let start = rect.left() + 110.0;
+            let step = (rect.width() - 126.0) / PRAYERS.len() as f32;
+            for (index, (id, label)) in PRAYERS.iter().rev().enumerate() {
+                let x = start + step * (index as f32 + 0.5);
+                painter.text(
+                    pos2(x, rect.top() + 20.0),
+                    Align2::CENTER_CENTER,
+                    *label,
+                    FontId::proportional(12.0),
+                    FAINT,
+                );
+                painter.text(
+                    pos2(x, rect.top() + 43.0),
+                    Align2::CENTER_CENTER,
+                    time_of(next_day, id, twelve),
+                    bold(14.0),
+                    INK,
+                );
+            }
+        }
+        if day.is_some_and(|day| day.source_issue.is_some()) {
+            ui.add_space(8.0);
+            ui.label(text(
+                "The source lists today's times out of order, so the countdown is paused.",
+                13.0,
+                ACCENT,
+            ));
+        }
+        if change {
+            self.page = Page::Cities;
+        }
+    }
+
+    fn month_page(&mut self, ui: &mut Ui, today: NaiveDate) {
+        let month = self.city().months.iter().position(|month| {
+            month
+                .days
+                .first()
+                .is_some_and(|day| (day.date.year(), day.date.month()) == (self.year, self.month))
+        });
+        let kurdish_name = month.map(|_| kurdish_month(self.month));
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(heading("Monthly timetable", 24.0, INK));
+                let english = NaiveDate::from_ymd_opt(self.year, self.month, 1)
+                    .map_or_else(String::new, |date| date.format("%B %Y").to_string());
+                ui.label(text(format!("{english} · {}", self.city().id), 13.0, MUTED));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button(" > ").on_hover_text("Next month").clicked() {
+                    (self.year, self.month) = month_step(self.year, self.month, 1);
+                }
+                if let Some(name) = kurdish_name {
+                    ui.label(heading(name, 18.0, ACCENT));
+                }
+                if ui.button(" < ").on_hover_text("Previous month").clicked() {
+                    (self.year, self.month) = month_step(self.year, self.month, -1);
+                }
+                if (self.year, self.month) != (today.year(), today.month())
+                    && ui.button("This month").clicked()
+                {
+                    (self.year, self.month) = (today.year(), today.month());
+                }
+                if let Some(url) =
+                    month.and_then(|index| self.city().months[index].source_url.clone())
+                {
+                    ui.hyperlink_to("Source page", url);
                 }
             });
         });
         ui.add_space(6.0);
+        let Some(month) = month else {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                ui.label(heading("No saved timetable for this month", 17.0, MUTED));
+                ui.label(text(
+                    "Use Settings → Refresh timetable to download it.",
+                    13.0,
+                    FAINT,
+                ));
+            });
+            return;
+        };
+        self.timetable(ui, today, month);
+    }
+
+    fn timetable(&mut self, ui: &mut Ui, today: NaiveDate, month: usize) {
+        let twelve = self.twelve_hour;
+        let days = &self.city().months[month];
+        let width = ui.available_width() - ui.spacing().scroll.bar_width;
+        // Visual left-to-right: six times (Isha → Fajr), Hijri, weekday, date.
+        let full = width >= 700.0;
+        let medium = width >= 540.0;
+        let mut fractions = vec![1.0; 6];
+        if full {
+            fractions.push(2.0);
+        }
+        if medium {
+            fractions.push(1.3);
+        }
+        fractions.push(1.0);
+        let sum = fractions.iter().sum::<f32>();
+        let mut offset = 0.0;
+        let centers: Vec<_> = fractions
+            .iter()
+            .map(|fraction| {
+                let cell = width * fraction / sum;
+                offset += cell;
+                offset - cell / 2.0
+            })
+            .collect();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (header, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
+        ui.painter().rect_filled(header, 8.0, EDGE);
+        let mut columns: Vec<_> = PRAYERS.iter().rev().map(|(_, label)| *label).collect();
+        if full {
+            columns.push("بەرواری کۆچی");
+        }
+        if medium {
+            columns.push("ڕۆژ");
+        }
+        columns.push("بەروار");
+        for (label, x) in columns.into_iter().zip(&centers) {
+            ui.painter().text(
+                pos2(header.left() + x, header.center().y),
+                Align2::CENTER_CENTER,
+                label,
+                bold(14.0),
+                INK,
+            );
+        }
+        let anomalies = days
+            .days
+            .iter()
+            .filter(|day| day.source_issue.is_some())
+            .count();
+        let extras = &days.extra_source_rows;
+        let notes = (anomalies > 0) as usize + (!extras.is_empty()) as usize;
+        let table_height = (ui.available_height() - notes as f32 * 24.0).max(150.0);
+        let view = (self.selected, self.year, self.month);
+        let jump = self.scrolled_view != Some(view);
+        let mut area = ScrollArea::vertical()
+            .id_salt(view)
+            .max_height(table_height)
+            .auto_shrink([false, false]);
+        if jump {
+            let row = days
+                .days
+                .iter()
+                .position(|day| day.date == today)
+                .unwrap_or(0);
+            area = area.vertical_scroll_offset(row.saturating_sub(3) as f32 * ROW);
+        }
+        let now = Utc::now();
+        area.show_rows(ui, ROW, days.days.len(), |ui, range| {
+            for index in range {
+                let day = &days.days[index];
+                let (row, response) = ui.allocate_exact_size(Vec2::new(width, ROW), Sense::hover());
+                let current = day.date == today;
+                let anomaly = day.source_issue.is_some();
+                let friday = day.date.weekday() == chrono::Weekday::Fri;
+                let fill = if current {
+                    SELECTED
+                } else if response.hovered() {
+                    RAISED
+                } else if index % 2 == 0 {
+                    SURFACE
+                } else {
+                    SIDEBAR
+                };
+                ui.painter().rect_filled(row, 0.0, fill);
+                let base = if current || anomaly {
+                    ACCENT
+                } else if day.date < today {
+                    MUTED
+                } else {
+                    INK
+                };
+                let family = if current {
+                    bold_family()
+                } else {
+                    FontFamily::Proportional
+                };
+                let font = FontId::new(14.0, family.clone());
+                let mut x = centers.iter();
+                for (id, _) in PRAYERS.iter().rev() {
+                    let center = pos2(row.left() + x.next().unwrap(), row.center().y);
+                    let passed = current && instant(day.date, day, id).is_some_and(|at| at <= now);
+                    ui.painter().text(
+                        center,
+                        Align2::CENTER_CENTER,
+                        time_of(day, id, twelve),
+                        font.clone(),
+                        if passed { MUTED } else { base },
+                    );
+                }
+                if full {
+                    let center = pos2(row.left() + x.next().unwrap(), row.center().y);
+                    paint_hijri_at(ui.painter(), center, &day.hijri_date, font.clone(), base);
+                }
+                if medium {
+                    let center = pos2(row.left() + x.next().unwrap(), row.center().y);
+                    let weekday = day.weekday.as_deref().unwrap_or("");
+                    ui.painter().text(
+                        center,
+                        Align2::CENTER_CENTER,
+                        weekday,
+                        font.clone(),
+                        if friday && !current { GOOD } else { base },
+                    );
+                }
+                let center = pos2(row.left() + x.next().unwrap(), row.center().y);
+                let date = day.date.format("%d %b").to_string();
+                ui.painter().text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    if anomaly { format!("{date} *") } else { date },
+                    font,
+                    base,
+                );
+                response.on_hover_text(day.date.format("%A %d %B %Y").to_string());
+            }
+        });
+        ui.add_space(6.0);
+        if anomalies > 0 {
+            ui.label(text(
+                "* The source lists times out of order on this date; no countdown is shown for it.",
+                12.0,
+                MUTED,
+            ));
+        }
+        if !extras.is_empty() {
+            let list: Vec<_> = extras
+                .iter()
+                .map(|row| row.source_date.replace(" - ", " "))
+                .collect();
+            ui.label(text(
+                format!(
+                    "The source page also contains {} row(s) with impossible dates, ignored: ",
+                    extras.len()
+                ),
+                12.0,
+                MUTED,
+            ))
+            .on_hover_text(list.join("\n"));
+        }
+        if jump {
+            self.scrolled_view = Some(view);
+        }
     }
 
     fn cities_page(&mut self, ui: &mut Ui) {
@@ -221,6 +881,7 @@ impl App {
             ui.label(text(&self.message, 13.0, MUTED));
         }
         let query = self.query.trim().to_lowercase();
+        let now = Utc::now();
         let mut cities: Vec<_> = self
             .schedule
             .cities
@@ -257,11 +918,11 @@ impl App {
                 for (index, city) in cities {
                     let active = index == self.selected;
                     let (row, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+                        ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
                     let fill = if active {
                         SELECTED
                     } else if response.hovered() {
-                        SIDEBAR
+                        RAISED
                     } else {
                         SURFACE
                     };
@@ -282,7 +943,7 @@ impl App {
                         pos2(row.left() + 14.0, row.center().y),
                         Align2::LEFT_CENTER,
                         &city.id,
-                        FontId::new(15.0, bold_family()),
+                        bold(15.0),
                         if active { ACCENT } else { INK },
                     );
                     painter.text(
@@ -292,13 +953,18 @@ impl App {
                         FontId::proportional(15.0),
                         if active { ACCENT } else { MUTED },
                     );
-                    if active {
-                        painter.text(
+                    let next = city.next(now);
+                    if next.target > 0 && row.width() > 420.0 {
+                        let info =
+                            format!("{} {}", next.time, if active { "· selected" } else { "" });
+                        paint_parts(
+                            painter,
                             row.center(),
-                            Align2::CENTER_CENTER,
-                            "Selected",
-                            FontId::proportional(12.0),
-                            MUTED,
+                            Align::Center,
+                            &[
+                                (&next.prayer, FontId::proportional(13.0), FAINT),
+                                (info.trim(), FontId::proportional(13.0), FAINT),
+                            ],
                         );
                     }
                     if response
@@ -318,366 +984,137 @@ impl App {
 
     fn settings_page(&mut self, ui: &mut Ui) {
         ui.label(heading("Settings", 25.0, INK));
-        ui.add_space(12.0);
-        ui.label(heading("Startup", 15.0, INK));
+        ui.add_space(10.0);
+
+        section(ui, "Display");
+        ui.horizontal(|ui| {
+            ui.label("Time format");
+            let mut twelve = self.twelve_hour;
+            ui.selectable_value(&mut twelve, false, "24-hour");
+            ui.selectable_value(&mut twelve, true, "12-hour");
+            if twelve != self.twelve_hour {
+                self.set_twelve_hour(twelve);
+            }
+        });
+        ui.add_space(14.0);
+
+        section(ui, "Startup and panel");
         let mut autostart = self.dirs.autostart().exists();
         if ui
-            .checkbox(&mut autostart, "Start in the tray at login")
+            .checkbox(&mut autostart, "Start in the background at login")
             .changed()
             && let Err(error) = self.dirs.set_autostart(autostart)
         {
             self.message = format!("Could not change start-at-login · {error}");
         }
         ui.label(text(
-            "Closing the window quits Kati Bang. Minimize to keep the countdown running.",
+            "The GNOME panel shows the next prayer and time remaining while Kati Bang runs. Closing this window quits; minimize to keep it running.",
             13.0,
             MUTED,
         ));
-        ui.add_space(16.0);
-        ui.label(heading("Timetable", 15.0, INK));
-        ui.label(text(
-            format!("Times for {} from Amozhgary.", self.city().id),
-            13.0,
-            MUTED,
-        ));
+        ui.add_space(14.0);
+
+        section(ui, "Timetable data");
+        let city = self.city();
+        let first = city
+            .months
+            .iter()
+            .flat_map(|m| m.days.first())
+            .map(|d| d.date)
+            .min();
+        let last = city
+            .months
+            .iter()
+            .flat_map(|m| m.days.last())
+            .map(|d| d.date)
+            .max();
+        let rows = [
+            ("City", city.id.clone()),
+            ("Source", "Amozhgary (amozhgary.tv)".to_string()),
+            (
+                "Timezone",
+                self.schedule
+                    .timezone
+                    .clone()
+                    .unwrap_or_else(|| "Asia/Baghdad".into()),
+            ),
+            (
+                "Retrieved",
+                city.retrieved_at
+                    .as_deref()
+                    .map_or_else(|| "Unknown".into(), format_retrieved),
+            ),
+            (
+                "Coverage",
+                match (first, last) {
+                    (Some(a), Some(b)) => format!(
+                        "{} – {} ({} months)",
+                        a.format("%d %b %Y"),
+                        b.format("%d %b %Y"),
+                        city.months.len()
+                    ),
+                    _ => "None".into(),
+                },
+            ),
+            ("Cities available", self.schedule.cities.len().to_string()),
+        ];
+        egui::Grid::new("data-grid")
+            .num_columns(2)
+            .spacing([24.0, 6.0])
+            .show(ui, |ui| {
+                for (label, value) in rows {
+                    ui.label(text(label, 13.0, MUTED));
+                    ui.label(text(value, 13.0, INK));
+                    ui.end_row();
+                }
+            });
+        ui.add_space(6.0);
         let refreshing = self.refreshing.contains(&self.city().id);
-        if ui
-            .add_enabled(
-                !refreshing,
-                Button::new(if refreshing {
-                    "Refreshing…"
-                } else {
-                    "Refresh timetable"
-                }),
-            )
-            .clicked()
-        {
-            self.refresh();
-        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    !refreshing,
+                    Button::new(if refreshing {
+                        "Refreshing…"
+                    } else {
+                        "Refresh timetable"
+                    }),
+                )
+                .clicked()
+            {
+                self.refresh();
+            }
+            ui.hyperlink_to("Open the source timetable", &self.city().source_url);
+        });
         if !self.message.is_empty() {
-            ui.label(text(&self.message, 13.0, MUTED));
+            ui.label(text(&self.message, 13.0, ACCENT));
         }
-        ui.hyperlink_to("Open the source timetable", &self.city().source_url);
-        ui.add_space(12.0);
+        ui.add_space(14.0);
         ui.separator();
         ui.add_space(4.0);
         if ui.button("Quit Kati Bang").clicked() {
             self.events.send(Event::Quit);
         }
     }
+}
 
-    fn overview(&self, ui: &mut Ui, today: NaiveDate) {
-        let day = self.city().day(today);
-        let width = ui.available_width();
-        let (hero, _) = ui.allocate_exact_size(vec2(width, 176.0), Sense::hover());
-        let painter = ui.painter();
-        painter.rect(
-            hero,
-            16.0,
-            SURFACE,
-            Stroke::new(1.0, EDGE),
-            egui::StrokeKind::Inside,
-        );
+fn section(ui: &mut Ui, title: &str) {
+    ui.label(heading(title, 15.0, INK));
+    ui.add_space(2.0);
+}
 
-        let right = hero.right() - 16.0;
-        let top = hero.top();
-        let paint = |x, y, anchor, label: &str, size, family, color| {
-            painter.text(
-                pos2(x, top + y),
-                anchor,
-                label,
-                FontId::new(size, family),
-                color,
-            );
-        };
-        paint(
-            right,
-            13.0,
-            Align2::RIGHT_TOP,
-            "کاتەکانی بانگ",
-            25.0,
-            bold_family(),
-            INK,
-        );
-        paint(
-            right,
-            51.0,
-            Align2::RIGHT_TOP,
-            &self.city().name_ckb,
-            17.0,
-            bold_family(),
-            ACCENT,
-        );
-        if let Some(weekday) = day.and_then(|day| day.weekday.as_deref()) {
-            paint(
-                right,
-                72.0,
-                Align2::RIGHT_TOP,
-                weekday,
-                13.0,
-                FontFamily::Proportional,
-                MUTED,
-            );
-        }
-
-        let left = hero.left() + 16.0;
-        paint(
-            left,
-            12.0,
-            Align2::LEFT_TOP,
-            "Next prayer",
-            14.0,
-            FontFamily::Proportional,
-            MUTED,
-        );
-        if self.next.target > 0 {
-            let time_width = painter
-                .layout_no_wrap(
-                    self.next.time.clone(),
-                    FontId::new(43.0, bold_family()),
-                    INK,
-                )
-                .size()
-                .x;
-            let beside = left + time_width + 16.0;
-            let tomorrow = chrono::DateTime::from_timestamp(self.next.target, 0)
-                .is_some_and(|target| target.with_timezone(&Baghdad).date_naive() > today);
-            paint(
-                left,
-                38.0,
-                Align2::LEFT_TOP,
-                &self.next.time,
-                43.0,
-                bold_family(),
-                INK,
-            );
-            paint(
-                beside,
-                37.0,
-                Align2::LEFT_TOP,
-                &self.next.prayer,
-                22.0,
-                bold_family(),
-                ACCENT,
-            );
-            let left_text = if tomorrow {
-                format!("Tomorrow · {} left", self.next.remaining(Utc::now()))
-            } else {
-                format!("{} left", self.next.remaining(Utc::now()))
-            };
-            paint(
-                beside,
-                64.0,
-                Align2::LEFT_TOP,
-                &left_text,
-                13.0,
-                FontFamily::Proportional,
-                MUTED,
-            );
-        } else {
-            paint(
-                left,
-                43.0,
-                Align2::LEFT_TOP,
-                "Next prayer unavailable",
-                17.0,
-                bold_family(),
-                INK,
-            );
-        }
-
-        let strip = Rect::from_min_max(pos2(left, top + 108.0), pos2(right, hero.bottom() - 12.0));
-        painter.rect_filled(strip, 10.0, BACKGROUND);
-        let cell_width = strip.width() / PRAYERS.len() as f32;
-        for (index, &(id, label)) in PRAYERS.iter().rev().enumerate() {
-            let cell = Rect::from_min_size(
-                pos2(strip.left() + index as f32 * cell_width, strip.top()),
-                vec2(cell_width, strip.height()),
-            );
-            let time = day
-                .and_then(|day| day.times.get(id))
-                .map_or_else(|| "—".into(), |time| time.format("%H:%M").to_string());
-            let active = self.next.prayer == label
-                && chrono::DateTime::from_timestamp(self.next.target, 0)
-                    .is_some_and(|target| target.with_timezone(&Baghdad).date_naive() == today);
-            if active {
-                painter.rect_filled(cell.shrink(3.0), 8.0, SELECTED);
-            }
-            let (label_color, time_color) = if active { (ACCENT, INK) } else { (MUTED, INK) };
-            painter.text(
-                pos2(cell.center().x, strip.top() + 5.0),
-                Align2::CENTER_TOP,
-                label,
-                FontId::proportional(13.0),
-                label_color,
-            );
-            painter.text(
-                pos2(cell.center().x, strip.top() + 25.0),
-                Align2::CENTER_TOP,
-                time,
-                FontId::new(17.0, bold_family()),
-                time_color,
-            );
-        }
-    }
-
-    fn timetable(&mut self, ui: &mut Ui, today: NaiveDate, fixed_height: Option<f32>) {
-        ui.horizontal(|ui| {
-            ui.label(heading("Monthly timetable", 17.0, INK));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(">").on_hover_text("Next month").clicked() {
-                    (self.year, self.month) = month_step(self.year, self.month, 1);
-                }
-                let month_label = NaiveDate::from_ymd_opt(self.year, self.month, 1)
-                    .map_or_else(String::new, |date| date.format("%B %Y").to_string());
-                ui.label(heading(month_label, 14.0, INK));
-                if ui.button("<").on_hover_text("Previous month").clicked() {
-                    (self.year, self.month) = month_step(self.year, self.month, -1);
-                }
-                if (self.year, self.month) != (today.year(), today.month())
-                    && ui.button("Today").clicked()
-                {
-                    (self.year, self.month) = (today.year(), today.month());
-                }
-            });
-        });
-        let days = self.city().months.iter().find(|month| {
-            month
-                .days
-                .first()
-                .is_some_and(|day| (day.date.year(), day.date.month()) == (self.year, self.month))
-        });
-        let Some(days) = days else {
-            ui.label(text("No saved timetable for this month.", 14.0, MUTED));
-            return;
-        };
-
-        let width = ui.available_width() - ui.spacing().scroll.bar_width;
-        let fractions: &[f32] = if width >= 660.0 {
-            &[1.0, 1.0, 1.0, 1.0, 1.1, 0.9, 2.0, 1.0]
-        } else {
-            &[1.0, 1.0, 1.0, 1.0, 1.1, 0.9, 1.2]
-        };
-        let show_hijri = fractions.len() == 8;
-        let sum = fractions.iter().sum::<f32>();
-        let mut offset = 0.0;
-        let centers: Vec<_> = fractions
-            .iter()
-            .map(|fraction| {
-                let cell = width * fraction / sum;
-                offset += cell;
-                offset - cell / 2.0
-            })
-            .collect();
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let (header, _) = ui.allocate_exact_size(vec2(width, 29.0), Sense::hover());
-        ui.painter().rect_filled(header, 8.0, EDGE);
-        let mut columns: Vec<_> = PRAYERS.iter().rev().map(|(_, label)| *label).collect();
-        if show_hijri {
-            columns.push("بەرواری کۆچی");
-        }
-        columns.push("بەروار");
-        for (label, x) in columns.into_iter().zip(&centers) {
-            ui.painter().text(
-                pos2(header.left() + x, header.center().y),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::new(14.0, bold_family()),
-                INK,
-            );
-        }
-
-        let has_anomaly = days.days.iter().any(|day| day.source_issue.is_some());
-        let table_height = fixed_height.unwrap_or_else(|| {
-            (ui.available_height() - if has_anomaly { 26.0 } else { 0.0 }).max(120.0)
-        });
-        let view = (self.selected, self.year, self.month);
-        let mut area = ScrollArea::vertical()
-            .id_salt(view)
-            .max_height(table_height)
-            .min_scrolled_height(table_height);
-        let jump = self.scrolled_view != Some(view);
-        if jump {
-            let row = days
-                .days
-                .iter()
-                .position(|day| day.date == today)
-                .unwrap_or(0);
-            area = area.vertical_scroll_offset((row.saturating_sub(2)) as f32 * 29.0);
-        }
-        area.auto_shrink([false, false])
-            .show_rows(ui, 29.0, days.days.len(), |ui, range| {
-                for index in range {
-                    let day = &days.days[index];
-                    let (row, _) = ui.allocate_exact_size(Vec2::new(width, 29.0), Sense::hover());
-                    let current = day.date == today;
-                    let anomaly = day.source_issue.is_some();
-                    let fill = if current {
-                        SELECTED
-                    } else if index % 2 == 0 {
-                        SURFACE
-                    } else {
-                        SIDEBAR
-                    };
-                    let ink = if current || anomaly { ACCENT } else { INK };
-                    ui.painter().rect_filled(row, 0.0, fill);
-                    let mut values: Vec<_> = PRAYERS
-                        .iter()
-                        .rev()
-                        .map(|(id, _)| {
-                            day.times
-                                .get(*id)
-                                .map_or_else(|| "—".into(), |time| time.format("%H:%M").to_string())
-                        })
-                        .collect();
-                    if show_hijri {
-                        values.push(day.hijri_date.clone());
-                    }
-                    let date = day.date.format("%d %b");
-                    values.push(if anomaly {
-                        format!("{date} *")
-                    } else {
-                        date.to_string()
-                    });
-                    let family = if current {
-                        bold_family()
-                    } else {
-                        FontFamily::Proportional
-                    };
-                    for (column, (value, x)) in values.iter().zip(&centers).enumerate() {
-                        let center = pos2(row.left() + x, row.center().y);
-                        if show_hijri && column == PRAYERS.len() {
-                            paint_hijri(ui, center, value, family.clone(), ink);
-                            continue;
-                        }
-                        ui.painter().text(
-                            center,
-                            Align2::CENTER_CENTER,
-                            value,
-                            FontId::new(14.0, family.clone()),
-                            ink,
-                        );
-                    }
-                }
-            });
-        if jump {
-            self.scrolled_view = Some(view);
-        }
-        if has_anomaly {
-            ui.add_space(6.0);
-            ui.label(text(
-                "* The source lists times out of order on this date.",
-                12.0,
-                MUTED,
-            ));
-        }
-    }
+fn paint_hijri_at(
+    painter: &Painter,
+    center: egui::Pos2,
+    value: &str,
+    font: FontId,
+    color: Color32,
+) {
+    paint_hijri(painter, center, value, font, color);
 }
 
 // Draw numeric fields independently of the Arabic month so every digit stays in order.
-fn paint_hijri(ui: &Ui, center: egui::Pos2, value: &str, family: FontFamily, color: Color32) {
-    let painter = ui.painter();
-    let font = FontId::new(14.0, family);
+fn paint_hijri(painter: &Painter, center: egui::Pos2, value: &str, font: FontId, color: Color32) {
     if let Some((day, remainder)) = value.split_once(' ')
         && let Some((month, year)) = remainder.rsplit_once(' ')
         && let Some(day_number) = day.strip_suffix('ی')

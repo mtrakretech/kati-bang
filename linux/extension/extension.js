@@ -99,6 +99,8 @@ export default class KatiBangExtension extends Extension {
         this._syncPanels();
         this._call('GetStatus', result => {
             let text = 'Kati Bang';
+            if (!result)
+                this._startBackground();
             if (result) {
                 const [payload] = result.deepUnpack();
                 const status = JSON.parse(payload);
@@ -107,7 +109,7 @@ export default class KatiBangExtension extends Extension {
                     const remaining = minutes >= 60
                         ? `${Math.floor(minutes / 60)}h ${minutes % 60}m`
                         : `${minutes}m`;
-                    text = `\u2067${status.prayer}\u2069 · ${status.time} · ${remaining}`;
+                    text = `\u2067${status.prayer}\u2069 ${status.time} · ${remaining} left`;
                 } else {
                     text = 'Kati Bang · —';
                 }
@@ -119,6 +121,24 @@ export default class KatiBangExtension extends Extension {
                 button.set_accessible_name(text);
             }
         });
+    }
+
+    // Keep the panel countdown alive: start the app hidden when it is not running.
+    _startBackground() {
+        const now = GLib.get_monotonic_time();
+        if (this._lastStart && now - this._lastStart < 60 * GLib.USEC_PER_SEC)
+            return;
+        this._lastStart = now;
+        const local = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'kati-bang']);
+        const binary = GLib.file_test(local, GLib.FileTest.IS_EXECUTABLE)
+            ? local : GLib.find_program_in_path('kati-bang');
+        if (!binary)
+            return;
+        try {
+            Gio.Subprocess.new([binary, '--background'], Gio.SubprocessFlags.NONE);
+        } catch (error) {
+            console.warn(`Kati Bang: could not start ${binary}: ${error.message}`);
+        }
     }
 
     _open() {

@@ -162,6 +162,7 @@ struct App {
     logo: egui::TextureHandle,
     last_day: chrono::NaiveDate,
     scrolled_view: Option<(usize, i32, u32)>,
+    twelve_hour: bool,
 }
 
 struct Dirs {
@@ -184,6 +185,10 @@ impl Dirs {
             config: config.join("kati-bang"),
             cache: cache.join("kati-bang"),
         }
+    }
+
+    fn format_file(&self) -> PathBuf {
+        self.config.join("time-format")
     }
 
     fn city_file(&self) -> PathBuf {
@@ -250,6 +255,15 @@ impl App {
             self.message = format!("Could not save city · {error}");
         }
         self.refresh_if_needed();
+    }
+
+    fn set_twelve_hour(&mut self, twelve: bool) {
+        self.twelve_hour = twelve;
+        let result = fs::create_dir_all(&self.dirs.config)
+            .and_then(|()| fs::write(self.dirs.format_file(), if twelve { "12" } else { "24" }));
+        if let Err(error) = result {
+            self.message = format!("Could not save time format · {error}");
+        }
     }
 
     fn refresh_if_needed(&mut self) {
@@ -371,7 +385,7 @@ impl eframe::App for App {
         }
         #[cfg(debug_assertions)]
         self.snapshot(ctx);
-        ctx.request_repaint_after(Duration::from_secs(5));
+        ctx.request_repaint_after(Duration::from_secs(1));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -387,7 +401,12 @@ impl App {
             return;
         };
         let frame = ctx.cumulative_frame_nr();
-        let pages = [ui::Page::Today, ui::Page::Cities, ui::Page::Settings];
+        let pages = [
+            ui::Page::Today,
+            ui::Page::Month,
+            ui::Page::Cities,
+            ui::Page::Settings,
+        ];
         let step = (frame / 20) as usize;
         if step >= pages.len() {
             if frame % 20 == 10 {
@@ -412,6 +431,10 @@ impl App {
         }
         ctx.request_repaint();
     }
+}
+
+fn dirs_format_file() -> PathBuf {
+    Dirs::new().format_file()
 }
 
 fn fallback_city(schedule: &Schedule) -> usize {
@@ -553,6 +576,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 last_day: today,
                 scrolled_view: None,
+                twelve_hour: fs::read_to_string(dirs_format_file()).is_ok_and(|v| v.trim() == "12"),
             };
             if saved.is_none() {
                 app.detect();

@@ -14,6 +14,10 @@ pub const PRAYERS: [(&str, &str); 6] = [
 
 #[derive(Deserialize)]
 pub struct Schedule {
+    #[serde(default)]
+    pub retrieved_at: Option<String>,
+    #[serde(default)]
+    pub timezone: Option<String>,
     pub cities: Vec<City>,
 }
 
@@ -23,16 +27,31 @@ pub struct City {
     pub name_ckb: String,
     pub source_url: String,
     pub months: Vec<Month>,
+    /// When this city's data was fetched (from the bundle or the refresh cache).
+    #[serde(skip)]
+    pub retrieved_at: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct Month {
+    #[serde(default)]
+    pub source_url: Option<String>,
     pub days: Vec<Day>,
+    #[serde(default)]
+    pub extra_source_rows: Vec<ExtraRow>,
+}
+
+/// A source row whose date does not exist (for example 30 February).
+#[derive(Deserialize)]
+pub struct ExtraRow {
+    pub source_date: String,
 }
 
 #[derive(Deserialize)]
 pub struct Day {
     pub date: NaiveDate,
+    #[serde(default)]
+    pub source_times: BTreeMap<String, String>,
     pub hijri_date: String,
     pub weekday: Option<String>,
     pub times: BTreeMap<String, NaiveTime>,
@@ -76,7 +95,11 @@ impl Status {
 
 impl Schedule {
     pub fn bundled() -> serde_json::Result<Self> {
-        serde_json::from_str(include_str!("../data/prayer-times.json"))
+        let mut schedule: Self = serde_json::from_str(include_str!("../data/prayer-times.json"))?;
+        for city in &mut schedule.cities {
+            city.retrieved_at = schedule.retrieved_at.clone();
+        }
+        Ok(schedule)
     }
 }
 
@@ -89,6 +112,9 @@ impl City {
     }
 
     pub fn merge(&mut self, newer: City) {
+        if newer.retrieved_at.is_some() {
+            self.retrieved_at = newer.retrieved_at;
+        }
         for month in newer.months {
             if let Some(first) = month.days.first() {
                 self.months.retain(|old| {
@@ -135,11 +161,10 @@ impl City {
 }
 
 pub fn load_city(path: &Path) -> Option<City> {
-    serde_json::from_slice::<Schedule>(&fs::read(path).ok()?)
-        .ok()?
-        .cities
-        .into_iter()
-        .next()
+    let schedule = serde_json::from_slice::<Schedule>(&fs::read(path).ok()?).ok()?;
+    let mut city = schedule.cities.into_iter().next()?;
+    city.retrieved_at = schedule.retrieved_at;
+    Some(city)
 }
 
 pub fn refresh(id: &str, date: NaiveDate, path: &Path) -> Result<City, String> {

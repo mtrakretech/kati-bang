@@ -30,6 +30,16 @@ StartupNotify=true
 Terminal=false
 DESKTOP
 
+# Start hidden at login so the panel countdown is always available.
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+cat > "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$app_id.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Kati Bang
+Exec="$escaped/bin/kati-bang" --background
+Icon=$app_id
+DESKTOP
+
 if [[ ${XDG_CURRENT_DESKTOP:-} == *GNOME* ]] && command -v gnome-extensions >/dev/null; then
     temporary="$(mktemp -d)"
     trap 'rm -rf -- "$temporary"' EXIT
