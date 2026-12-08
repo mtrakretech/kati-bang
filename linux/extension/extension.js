@@ -7,6 +7,7 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const APP_ID = 'io.github.katibang.KatiBang';
 const OBJECT = '/io/github/katibang/KatiBang';
@@ -14,12 +15,12 @@ const OBJECT = '/io/github/katibang/KatiBang';
 export default class KatiBangExtension extends Extension {
     enable() {
         this._cancellable = new Gio.Cancellable();
+        this._buttons = [];
         this._secondary = new Map();
-        this._button = new PanelMenu.Button(0.0, 'Kati Bang', true);
-        this._label = this._contents(this._button);
-        Main.panel.addToStatusArea(this.uuid, this._button, 0, 'right');
+        const main = this._createButton();
+        Main.panel.addToStatusArea(this.uuid, main, 0, 'right');
         this._update();
-        this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 5, () => {
+        this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => {
             this._update();
             return GLib.SOURCE_CONTINUE;
         });
@@ -28,53 +29,70 @@ export default class KatiBangExtension extends Extension {
     disable() {
         GLib.Source.remove(this._timer);
         this._cancellable.cancel();
-        for (const {button} of this._secondary.values())
+        for (const button of this._secondary.values())
             button.destroy();
         this._secondary.clear();
-        this._button.destroy();
-        this._button = null;
-        this._label = null;
+        for (const {button} of this._buttons)
+            button.destroy();
+        this._buttons = [];
     }
 
-    _contents(button) {
+    // Left click opens the window; right click shows Open / Quit.
+    _createButton() {
+        const button = new PanelMenu.Button(0.0, 'Kati Bang', false);
         const box = new St.BoxLayout({style_class: 'panel-status-indicators-box'});
+        const icon = new St.Icon({icon_name: APP_ID, icon_size: 16});
         const label = new St.Label({text: 'Kati Bang', y_align: Clutter.ActorAlign.CENTER});
-        box.add_child(new St.Icon({icon_name: APP_ID, icon_size: 16}));
+        // The text is built left-to-right by the app; stop RTL detection from reordering it.
+        label.set_text_direction(Clutter.TextDirection.LTR);
+        label.clutter_text.set_text_direction(Clutter.TextDirection.LTR);
+        box.add_child(icon);
         box.add_child(label);
-        if (button instanceof St.Button)
-            button.set_child(box);
-        else
-            button.add_child(box);
-        button.connect('button-release-event', (_actor, event) => {
-            if (event.get_button() !== 1)
-                return Clutter.EVENT_PROPAGATE;
-            this._open();
-            return Clutter.EVENT_STOP;
+        button.add_child(box);
+
+        const status = new PopupMenu.PopupMenuItem('Kati Bang', {reactive: false});
+        button.menu.addMenuItem(status);
+        button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        button.menu.addAction('Show Kati Bang', () => this._open());
+        button.menu.addAction('Quit Kati Bang completely', () => this._quit());
+
+        button.connect('event', (_actor, event) => {
+            const type = event.type();
+            if (type === Clutter.EventType.BUTTON_PRESS && event.get_button() === 1) {
+                this._open();
+                return Clutter.EVENT_STOP;
+            }
+            if (type === Clutter.EventType.KEY_PRESS &&
+                [Clutter.KEY_Return, Clutter.KEY_space].includes(event.get_key_symbol())) {
+                this._open();
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
         });
-        button.connect('key-press-event', (_actor, event) => {
-            if (![Clutter.KEY_Return, Clutter.KEY_space].includes(event.get_key_symbol()))
-                return Clutter.EVENT_PROPAGATE;
-            this._open();
-            return Clutter.EVENT_STOP;
+        const entry = {button, icon, label, status};
+        this._buttons.push(entry);
+        button.connect('destroy', () => {
+            this._buttons = this._buttons.filter(item => item !== entry);
         });
-        return label;
+        return button;
     }
 
+    // Dash to Panel can show extra panels on other monitors.
     _syncPanels() {
         const panels = (global.dashToPanel?.panels ?? []).filter(panel =>
             panel._rightBox && panel._rightBox !== Main.panel._rightBox);
-        for (const [panel, {button}] of this._secondary) {
+        for (const [panel, button] of this._secondary) {
             if (!panels.includes(panel))
                 button.destroy();
         }
         for (const panel of panels) {
             if (this._secondary.has(panel))
                 continue;
-            const button = new St.Button({style_class: 'panel-button', can_focus: true});
-            const label = this._contents(button);
-            this._secondary.set(panel, {button, label});
+            const button = this._createButton();
+            Main.panel.menuManager.addMenu(button.menu);
+            this._secondary.set(panel, button);
             button.connect('destroy', () => this._secondary.delete(panel));
-            panel._rightBox.add_child(button);
+            panel._rightBox.add_child(button.container);
         }
     }
 
@@ -88,42 +106,43 @@ export default class KatiBangExtension extends Extension {
                 try {
                     value = connection.call_finish(result);
                 } catch {
-                    // There is no app process when the window has been closed.
+                    // The app is not running.
                 }
                 if (!token.is_cancelled())
-                    reply(value);
+                    reply?.(value);
             });
+    }
+
+    _quitFlag() {
+        return GLib.build_filenamev([GLib.get_user_cache_dir(), 'kati-bang', 'quit']);
     }
 
     _update() {
         this._syncPanels();
         this._call('GetStatus', result => {
             let text = 'Kati Bang';
-            if (!result)
-                this._startBackground();
+            let detail = 'Kati Bang is not running';
+            let showIcon = true;
             if (result) {
                 const [payload] = result.deepUnpack();
                 const status = JSON.parse(payload);
-                if (status.target > 0) {
-                    const minutes = Math.max(0, Math.ceil((status.target - Date.now() / 1000) / 60));
-                    const remaining = minutes >= 60
-                        ? `${Math.floor(minutes / 60)}h ${minutes % 60}m`
-                        : `${minutes}m`;
-                    text = `\u2067${status.prayer}\u2069 ${status.time} · ${remaining} left`;
-                } else {
-                    text = 'Kati Bang · —';
-                }
+                text = status.panel || 'Kati Bang';
+                detail = status.detail || text;
+                showIcon = status.show_icon !== false;
+            } else if (!GLib.file_test(this._quitFlag(), GLib.FileTest.EXISTS)) {
+                this._startBackground();
             }
-            for (const {button, label} of [
-                {button: this._button, label: this._label}, ...this._secondary.values(),
-            ]) {
+            for (const {button, icon, label, status} of this._buttons) {
                 label.set_text(text);
-                button.set_accessible_name(text);
+                label.visible = text.length > 0;
+                icon.visible = showIcon || text.length === 0;
+                status.label.set_text(detail);
+                button.set_accessible_name(detail);
             }
         });
     }
 
-    // Keep the panel countdown alive: start the app hidden when it is not running.
+    // Keep the countdown alive: start the app hidden unless the user quit it.
     _startBackground() {
         const now = GLib.get_monotonic_time();
         if (this._lastStart && now - this._lastStart < 60 * GLib.USEC_PER_SEC)
@@ -147,5 +166,12 @@ export default class KatiBangExtension extends Extension {
                 GioUnix.DesktopAppInfo.new(`${APP_ID}.desktop`)?.launch([], null);
             this._update();
         });
+    }
+
+    _quit() {
+        this._call('Quit', () => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
+            this._update();
+            return GLib.SOURCE_REMOVE;
+        }));
     }
 }

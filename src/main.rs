@@ -1,11 +1,14 @@
+mod calc;
 mod schedule;
+mod settings;
+mod ticker;
 mod ui;
 
 use chrono::{Datelike, Utc};
-use chrono_tz::Asia::Baghdad;
 use eframe::egui::{self, ViewportCommand};
 use ksni::{blocking::TrayMethods, menu::StandardItem};
 use schedule::{City, Schedule, Status};
+use settings::Settings;
 use std::{
     collections::HashSet,
     fs,
@@ -13,6 +16,7 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, SystemTime},
 };
+use ticker::Shared;
 use zbus::{
     blocking::{Connection, connection::Builder},
     fdo::RequestNameFlags,
@@ -56,7 +60,13 @@ impl Service {
     }
 
     fn quit(&self) {
+        mark_quit();
         self.events.send(Event::Quit);
+        // A hidden window may not be drawing frames; make sure the process ends.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(800));
+            std::process::exit(0);
+        });
     }
 
     fn get_status(&self) -> String {
@@ -151,7 +161,6 @@ struct App {
     dirs: Dirs,
     events: Events,
     receiver: mpsc::Receiver<Event>,
-    shared_status: Arc<Mutex<Status>>,
     next: Status,
     tray_updates: mpsc::Sender<String>,
     tray_label: String,
@@ -162,7 +171,11 @@ struct App {
     logo: egui::TextureHandle,
     last_day: chrono::NaiveDate,
     scrolled_view: Option<(usize, i32, u32)>,
-    twelve_hour: bool,
+    settings: Settings,
+    shared: Arc<Mutex<Shared>>,
+    quitting: bool,
+    zoom: f32,
+    country: String,
 }
 
 struct Dirs {
@@ -187,8 +200,12 @@ impl Dirs {
         }
     }
 
-    fn format_file(&self) -> PathBuf {
-        self.config.join("time-format")
+    fn settings_file(&self) -> PathBuf {
+        self.config.join("settings.json")
+    }
+
+    fn quit_flag(&self) -> PathBuf {
+        self.cache.join("quit")
     }
 
     fn city_file(&self) -> PathBuf {
@@ -257,18 +274,34 @@ impl App {
         self.refresh_if_needed();
     }
 
-    fn set_twelve_hour(&mut self, twelve: bool) {
-        self.twelve_hour = twelve;
-        let result = fs::create_dir_all(&self.dirs.config)
-            .and_then(|()| fs::write(self.dirs.format_file(), if twelve { "12" } else { "24" }));
-        if let Err(error) = result {
-            self.message = format!("Could not save time format · {error}");
+    pub fn save_settings(&mut self) {
+        self.shared.lock().unwrap().settings = self.settings.clone();
+        if let Err(error) = self.settings.save(&self.dirs.settings_file()) {
+            self.message = format!("Could not save settings · {error}");
         }
+    }
+
+    pub fn quit(&mut self, ctx: &egui::Context) {
+        mark_quit();
+        self.quitting = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    fn sync_shared(&self) {
+        let city = self.city();
+        let mut shared = self.shared.lock().unwrap();
+        shared.city = city.name_ckb.clone();
+        shared.city_id = city.id.clone();
+        shared.tz = city.tz();
+        shared.upcoming = ticker::upcoming(city, Utc::now());
     }
 
     fn refresh_if_needed(&mut self) {
         let city = self.city();
-        let today = Utc::now().with_timezone(&Baghdad).date_naive();
+        if city.calculated() {
+            return;
+        }
+        let today = Utc::now().with_timezone(&city.tz()).date_naive();
         let recent = fs::metadata(self.dirs.cache_file(city))
             .and_then(|file| file.modified())
             .ok()
@@ -281,12 +314,15 @@ impl App {
 
     fn refresh(&mut self) {
         let city = self.city();
+        if city.calculated() {
+            return;
+        }
         let id = city.id.clone();
         let cache = self.dirs.cache_file(city);
+        let today = Utc::now().with_timezone(&city.tz()).date_naive();
         if !self.refreshing.insert(id.clone()) {
             return;
         }
-        let today = Utc::now().with_timezone(&Baghdad).date_naive();
         let events = self.events.clone();
         std::thread::spawn(move || {
             let result = schedule::refresh(&id, today, &cache);
@@ -326,9 +362,7 @@ impl eframe::App for App {
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                 }
                 Event::Refresh => self.refresh(),
-                Event::Quit => {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
+                Event::Quit => self.quit(ctx),
                 Event::Detected(detected) => {
                     self.detecting = false;
                     if self.should_detect {
@@ -367,8 +401,19 @@ impl eframe::App for App {
                 }
             }
         }
+        if ctx.input(|input| input.viewport().close_requested())
+            && self.settings.close_to_background
+            && !self.quitting
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+        let zoom = self.settings.zoom.unwrap_or(self.zoom);
+        if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+            ctx.set_zoom_factor(zoom);
+        }
         let now = Utc::now();
-        let today = now.with_timezone(&Baghdad).date_naive();
+        let today = now.with_timezone(&self.city().tz()).date_naive();
         if today != self.last_day {
             if (self.year, self.month) == (self.last_day.year(), self.last_day.month()) {
                 (self.year, self.month) = (today.year(), today.month());
@@ -377,8 +422,8 @@ impl eframe::App for App {
             self.refresh_if_needed();
         }
         self.next = self.city().next(now);
-        *self.shared_status.lock().unwrap() = self.next.clone();
-        let label = self.next.label(now);
+        self.sync_shared();
+        let label = ticker::status(&self.shared.lock().unwrap(), now.timestamp()).detail;
         if label != self.tray_label {
             let _ = self.tray_updates.send(label.clone());
             self.tray_label = label;
@@ -433,8 +478,12 @@ impl App {
     }
 }
 
-fn dirs_format_file() -> PathBuf {
-    Dirs::new().format_file()
+fn mark_quit() {
+    let flag = Dirs::new().quit_flag();
+    if let Some(parent) = flag.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(flag, "");
 }
 
 fn fallback_city(schedule: &Schedule) -> usize {
@@ -483,6 +532,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => return Err(error.into()),
     }
     let dirs = Dirs::new();
+    let _ = fs::remove_file(dirs.quit_flag());
+    let settings = Settings::load(&dirs.settings_file());
     let mut schedule = Schedule::bundled()?;
     for city in &mut schedule.cities {
         if let Some(cached) = schedule::load_city(&dirs.cache_file(city))
@@ -498,11 +549,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .position(|city| city.id == saved.trim())
     });
     let selected = saved.unwrap_or_else(|| fallback_city(&schedule));
-    let today = Utc::now().with_timezone(&Baghdad).date_naive();
+    let today = Utc::now()
+        .with_timezone(&schedule.cities[selected].tz())
+        .date_naive();
+    let shared = Arc::new(Mutex::new(Shared {
+        settings: settings.clone(),
+        city: schedule.cities[selected].name_ckb.clone(),
+        city_id: schedule.cities[selected].id.clone(),
+        tz: schedule.cities[selected].tz(),
+        upcoming: ticker::upcoming(&schedule.cities[selected], Utc::now()),
+    }));
+    ticker::spawn(shared.clone(), shared_status.clone());
     let app_icon = image::load_from_memory(ICON)?.into_rgba8();
     let (width, height) = app_icon.dimensions();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
+        multisampling: 4,
         viewport: egui::ViewportBuilder::default()
             .with_app_id(APP_ID)
             .with_visible(!background)
@@ -556,7 +618,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 dirs,
                 events,
                 receiver,
-                shared_status,
                 next: Status::default(),
                 tray_updates,
                 tray_label: String::new(),
@@ -576,8 +637,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 last_day: today,
                 scrolled_view: None,
-                twelve_hour: fs::read_to_string(dirs_format_file()).is_ok_and(|v| v.trim() == "12"),
+                settings,
+                shared,
+                quitting: false,
+                country: String::new(),
+                zoom: settings::system_text_scale(),
             };
+            app.country = app.city().country.clone();
             if saved.is_none() {
                 app.detect();
             }

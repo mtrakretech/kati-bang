@@ -1,9 +1,10 @@
+use crate::settings::Remaining;
 use crate::{
-    App, Event,
+    App,
     schedule::{Day, PRAYERS},
 };
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
-use chrono_tz::Asia::Baghdad;
+use chrono_tz::{Asia::Baghdad, Tz};
 use eframe::egui::{
     self, Align, Align2, Button, Color32, FontData, FontFamily, FontId, Frame, Layout, Margin,
     Painter, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2,
@@ -78,6 +79,13 @@ pub fn configure(ctx: &egui::Context) {
         style.visuals.widgets.hovered.bg_fill = SELECTED;
         style.visuals.widgets.hovered.weak_bg_fill = SELECTED;
         style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+        // Smooth text: no hinting (which snaps outlines to pixels), sub-pixel glyph
+        // positions, and a softer coverage curve for light-on-dark text.
+        style.visuals.text_options.font_hinting = false;
+        style.visuals.text_options.subpixel_binning = true;
+        style.visuals.text_options.color_transfer_function =
+            egui::epaint::FontColorTransferFunction::Gamma(0.7);
+        style.spacing.interact_size.y = 24.0;
         style.spacing.item_spacing = vec2(8.0, 8.0);
         style.spacing.button_padding = vec2(11.0, 5.0);
     });
@@ -138,10 +146,9 @@ fn time_of(day: &Day, id: &str, twelve: bool) -> String {
     }
 }
 
-fn instant(date: NaiveDate, day: &Day, id: &str) -> Option<DateTime<Utc>> {
+fn instant(date: NaiveDate, day: &Day, id: &str, tz: Tz) -> Option<DateTime<Utc>> {
     let time = day.times.get(id)?;
-    Baghdad
-        .from_local_datetime(&date.and_time(*time))
+    tz.from_local_datetime(&date.and_time(*time))
         .single()
         .map(|time| time.to_utc())
 }
@@ -239,7 +246,7 @@ fn card(ui: &mut Ui, height: f32) -> Rect {
 
 impl App {
     pub fn draw(&mut self, ui: &mut Ui) {
-        let today = Utc::now().with_timezone(&Baghdad).date_naive();
+        let today = Utc::now().with_timezone(&self.city().tz()).date_naive();
         let wide = ui.available_width() >= 850.0;
         let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
         let window = ui.max_rect();
@@ -324,6 +331,7 @@ impl App {
 
     fn today_page(&mut self, ui: &mut Ui, today: NaiveDate) {
         let now = Utc::now();
+        let tz = self.city().tz();
         let city = self.city();
         let day = city.day(today);
         let tomorrow = today.succ_opt().and_then(|date| city.day(date));
@@ -412,7 +420,7 @@ impl App {
         if self.next.target > 0 {
             let remaining = self.next.target - now.timestamp();
             let target = DateTime::from_timestamp(self.next.target, 0).unwrap_or(now);
-            let is_tomorrow = target.with_timezone(&Baghdad).date_naive() > today;
+            let is_tomorrow = target.with_timezone(&tz).date_naive() > today;
             painter.text(
                 pos2(left, rect.top() + 18.0),
                 Align2::LEFT_TOP,
@@ -457,7 +465,7 @@ impl App {
                         .iter()
                         .filter(|(id, _)| *id != "sunrise")
                         .filter_map(move |(id, label)| {
-                            instant(date, day, id).map(|at| (at, *label))
+                            instant(date, day, id, tz).map(|at| (at, *label))
                         })
                 })
                 .filter(|(at, _)| *at <= now)
@@ -521,7 +529,7 @@ impl App {
             Sense::hover(),
         );
         let painter = ui.painter();
-        let twelve = self.twelve_hour;
+        let twelve = self.settings.twelve_hour;
         for (index, (id, label)) in PRAYERS.iter().enumerate() {
             let col = columns - 1 - index % columns;
             let row = index / columns;
@@ -532,10 +540,10 @@ impl App {
                 ),
                 vec2(cell_w, cell_h),
             );
-            let at = day.and_then(|day| instant(today, day, id));
+            let at = day.and_then(|day| instant(today, day, id, tz));
             let is_next = self.next.prayer == *label
                 && DateTime::from_timestamp(self.next.target, 0)
-                    .is_some_and(|t| t.with_timezone(&Baghdad).date_naive() == today);
+                    .is_some_and(|t| t.with_timezone(&tz).date_naive() == today);
             let passed = at.is_some_and(|at| at <= now);
             let (fill, stroke) = if is_next {
                 (SELECTED, ACCENT)
@@ -636,6 +644,8 @@ impl App {
     }
 
     fn month_page(&mut self, ui: &mut Ui, today: NaiveDate) {
+        let (year, month) = (self.year, self.month);
+        self.schedule.cities[self.selected].ensure_month(year, month);
         let month = self.city().months.iter().position(|month| {
             month
                 .days
@@ -689,7 +699,8 @@ impl App {
     }
 
     fn timetable(&mut self, ui: &mut Ui, today: NaiveDate, month: usize) {
-        let twelve = self.twelve_hour;
+        let tz = self.city().tz();
+        let twelve = self.settings.twelve_hour;
         let days = &self.city().months[month];
         let width = ui.available_width() - ui.spacing().scroll.bar_width;
         // Visual left-to-right: six times (Isha → Fajr), Hijri, weekday, date.
@@ -789,7 +800,8 @@ impl App {
                 let mut x = centers.iter();
                 for (id, _) in PRAYERS.iter().rev() {
                     let center = pos2(row.left() + x.next().unwrap(), row.center().y);
-                    let passed = current && instant(day.date, day, id).is_some_and(|at| at <= now);
+                    let passed =
+                        current && instant(day.date, day, id, tz).is_some_and(|at| at <= now);
                     ui.painter().text(
                         center,
                         Align2::CENTER_CENTER,
@@ -872,15 +884,42 @@ impl App {
                 }
             });
         });
+        let countries = self.schedule.countries();
+        ui.horizontal(|ui| {
+            ui.label(text("Country", 14.0, MUTED));
+            egui::ComboBox::from_id_salt("country")
+                .width(240.0)
+                .selected_text(self.country.clone())
+                .height(420.0)
+                .show_ui(ui, |ui| {
+                    for (name, _) in &countries {
+                        let count = self
+                            .schedule
+                            .cities
+                            .iter()
+                            .filter(|c| c.country == *name)
+                            .count();
+                        ui.selectable_value(
+                            &mut self.country,
+                            name.clone(),
+                            format!("{name}  ({count})"),
+                        );
+                    }
+                });
+            if let Some((_, ckb)) = countries.iter().find(|(name, _)| *name == self.country) {
+                ui.label(heading(ckb, 15.0, ACCENT));
+            }
+        });
         ui.add(
             egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Search by city name in Sorani or English")
+                .hint_text("Search every country by city name in Sorani or English")
                 .desired_width(f32::INFINITY),
         );
         if !self.message.is_empty() {
             ui.label(text(&self.message, 13.0, MUTED));
         }
         let query = self.query.trim().to_lowercase();
+        let searching = !query.is_empty();
         let now = Utc::now();
         let mut cities: Vec<_> = self
             .schedule
@@ -888,7 +927,13 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, city)| {
-                city.id.to_lowercase().contains(&query) || city.name_ckb.contains(&query)
+                if searching {
+                    city.id.to_lowercase().contains(&query)
+                        || city.name_ckb.contains(&query)
+                        || city.country.to_lowercase().contains(&query)
+                } else {
+                    city.country == self.country
+                }
             })
             .collect();
         cities.sort_by_key(|(index, city)| {
@@ -905,12 +950,14 @@ impl App {
                 city.id.as_str(),
             )
         });
+        let calculated = cities.iter().any(|(_, city)| city.calculated());
+        let note = if calculated {
+            " · times are calculated astronomically"
+        } else {
+            " · official Amozhgary timetable"
+        };
+        ui.label(text(format!("{} cities{note}", cities.len()), 13.0, MUTED));
         let mut selection = None;
-        ui.label(text(
-            format!("{} of {} cities", cities.len(), self.schedule.cities.len()),
-            13.0,
-            MUTED,
-        ));
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -918,7 +965,7 @@ impl App {
                 for (index, city) in cities {
                     let active = index == self.selected;
                     let (row, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+                        ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
                     let fill = if active {
                         SELECTED
                     } else if response.hovered() {
@@ -934,18 +981,30 @@ impl App {
                     let painter = ui.painter();
                     painter.rect(
                         row,
-                        8.0,
+                        10.0,
                         fill,
                         Stroke::new(1.0, stroke),
                         egui::StrokeKind::Inside,
                     );
                     painter.text(
-                        pos2(row.left() + 14.0, row.center().y),
+                        pos2(
+                            row.left() + 14.0,
+                            row.center().y - if searching { 7.0 } else { 0.0 },
+                        ),
                         Align2::LEFT_CENTER,
                         &city.id,
                         bold(15.0),
                         if active { ACCENT } else { INK },
                     );
+                    if searching {
+                        painter.text(
+                            pos2(row.left() + 14.0, row.center().y + 10.0),
+                            Align2::LEFT_CENTER,
+                            &city.country,
+                            FontId::proportional(12.0),
+                            FAINT,
+                        );
+                    }
                     painter.text(
                         pos2(row.right() - 14.0, row.center().y),
                         Align2::RIGHT_CENTER,
@@ -955,15 +1014,15 @@ impl App {
                     );
                     let next = city.next(now);
                     if next.target > 0 && row.width() > 420.0 {
-                        let info =
-                            format!("{} {}", next.time, if active { "· selected" } else { "" });
+                        let tz_note = city.tz().name().to_string();
                         paint_parts(
                             painter,
                             row.center(),
                             Align::Center,
                             &[
-                                (&next.prayer, FontId::proportional(13.0), FAINT),
-                                (info.trim(), FontId::proportional(13.0), FAINT),
+                                (&tz_note, FontId::proportional(12.0), FAINT),
+                                (&next.time, FontId::proportional(13.0), MUTED),
+                                (&next.prayer, FontId::proportional(13.0), MUTED),
                             ],
                         );
                     }
@@ -977,6 +1036,7 @@ impl App {
             });
         if let Some(index) = selection {
             self.choose_city(index);
+            self.country = self.city().country.clone();
             self.query.clear();
             self.page = Page::Today;
         }
@@ -985,20 +1045,141 @@ impl App {
     fn settings_page(&mut self, ui: &mut Ui) {
         ui.label(heading("Settings", 25.0, INK));
         ui.add_space(10.0);
+        let before = self.settings.clone();
 
+        // Taskbar.
+        section(ui, "Taskbar (GNOME panel)");
+        let preview = self.panel_preview(ui);
+        let panel = &mut self.settings.panel;
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut panel.show_icon, "Icon");
+            ui.checkbox(&mut panel.show_city, "City");
+            ui.checkbox(&mut panel.show_prayer, "Prayer name");
+            ui.checkbox(&mut panel.show_time, "Prayer time");
+            ui.checkbox(&mut panel.show_remaining, "Time remaining");
+            ui.add_enabled(
+                panel.show_remaining,
+                egui::Checkbox::new(&mut panel.show_left_word, "“left” word"),
+            );
+        });
+        ui.add_enabled_ui(panel.show_remaining, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(text("Remaining as", 13.0, MUTED));
+                ui.selectable_value(&mut panel.remaining, Remaining::Clock, "10:36");
+                ui.selectable_value(&mut panel.remaining, Remaining::Words, "10h 36m");
+                ui.selectable_value(&mut panel.remaining, Remaining::Minutes, "636 min");
+            });
+        });
+        let _ = preview;
+        ui.label(text(
+            "Left-click the panel item to open Kati Bang; right-click for Show and Quit.",
+            12.0,
+            FAINT,
+        ));
+        ui.add_space(14.0);
+
+        // Notifications.
+        section(ui, "Prayer notifications");
+        let notify = &mut self.settings.notify;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut notify.enabled, "Show notifications");
+            ui.add_enabled(
+                notify.enabled,
+                egui::Checkbox::new(&mut notify.sound, "Play a sound"),
+            );
+        });
+        let mut test = false;
+        ui.add_enabled_ui(notify.enabled, |ui| {
+            egui::Grid::new("alerts")
+                .num_columns(3)
+                .spacing([28.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label(text("Prayer", 12.0, FAINT));
+                    ui.label(text("At the time", 12.0, FAINT));
+                    ui.label(text("Reminder before", 12.0, FAINT));
+                    ui.end_row();
+                    for (id, label) in PRAYERS {
+                        let alert = notify.alerts.entry(id.to_string()).or_default();
+                        ui.horizontal(|ui| {
+                            ui.label(heading(label, 15.0, INK));
+                            ui.label(text(crate::ticker::english(id), 12.0, FAINT));
+                        });
+                        ui.checkbox(&mut alert.at_time, "");
+                        ui.horizontal(|ui| {
+                            let mut on = alert.before > 0;
+                            if ui.checkbox(&mut on, "").changed() {
+                                alert.before = if on { 10 } else { 0 };
+                            }
+                            if on {
+                                ui.add(
+                                    egui::DragValue::new(&mut alert.before)
+                                        .range(1..=180)
+                                        .speed(0.2)
+                                        .suffix(" min before"),
+                                );
+                                for minutes in [5, 10, 15, 30] {
+                                    if ui.small_button(format!("{minutes}")).clicked() {
+                                        alert.before = minutes;
+                                    }
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            if ui.button("Send a test notification").clicked() {
+                test = true;
+            }
+        });
+        if test {
+            let sound = self.settings.notify.sound;
+            let summary = format!("{} · {}", self.next.prayer, self.next.time);
+            std::thread::spawn(move || {
+                if let Ok(connection) = zbus::blocking::Connection::session() {
+                    crate::ticker::notify(
+                        &connection,
+                        &summary,
+                        "This is how prayer notifications will look.",
+                        sound,
+                    );
+                }
+            });
+        }
+        ui.label(text("Notifications work while the window is closed, as long as Kati Bang runs in the background.", 12.0, FAINT));
+        ui.add_space(14.0);
+
+        // Display.
         section(ui, "Display");
         ui.horizontal(|ui| {
-            ui.label("Time format");
-            let mut twelve = self.twelve_hour;
-            ui.selectable_value(&mut twelve, false, "24-hour");
-            ui.selectable_value(&mut twelve, true, "12-hour");
-            if twelve != self.twelve_hour {
-                self.set_twelve_hour(twelve);
+            ui.label(text("Time format", 13.0, MUTED));
+            ui.selectable_value(&mut self.settings.twelve_hour, false, "24-hour");
+            ui.selectable_value(&mut self.settings.twelve_hour, true, "12-hour");
+        });
+        ui.horizontal(|ui| {
+            ui.label(text("Interface size", 13.0, MUTED));
+            let mut follow = self.settings.zoom.is_none();
+            if ui
+                .checkbox(&mut follow, "Follow desktop text size")
+                .changed()
+            {
+                self.settings.zoom = if follow { None } else { Some(self.zoom) };
+            }
+            if let Some(zoom) = &mut self.settings.zoom {
+                ui.add(
+                    egui::Slider::new(zoom, 0.8..=1.6)
+                        .step_by(0.05)
+                        .show_value(true),
+                );
             }
         });
         ui.add_space(14.0);
 
-        section(ui, "Startup and panel");
+        // Window and startup.
+        section(ui, "Window and startup");
+        ui.checkbox(
+            &mut self.settings.close_to_background,
+            "Closing the window keeps Kati Bang running in the background",
+        );
         let mut autostart = self.dirs.autostart().exists();
         if ui
             .checkbox(&mut autostart, "Start in the background at login")
@@ -1007,13 +1188,13 @@ impl App {
         {
             self.message = format!("Could not change start-at-login · {error}");
         }
-        ui.label(text(
-            "The GNOME panel shows the next prayer and time remaining while Kati Bang runs. Closing this window quits; minimize to keep it running.",
-            13.0,
-            MUTED,
-        ));
         ui.add_space(14.0);
 
+        if self.settings != before {
+            self.save_settings();
+        }
+
+        // Data.
         section(ui, "Timetable data");
         let city = self.city();
         let first = city
@@ -1028,23 +1209,40 @@ impl App {
             .flat_map(|m| m.days.last())
             .map(|d| d.date)
             .max();
-        let rows = [
-            ("City", city.id.clone()),
-            ("Source", "Amozhgary (amozhgary.tv)".to_string()),
-            (
-                "Timezone",
-                self.schedule
-                    .timezone
-                    .clone()
-                    .unwrap_or_else(|| "Asia/Baghdad".into()),
+        let source = match &city.location {
+            Some(location) => format!(
+                "Calculated · {}{}",
+                location.method.label(),
+                if location.asr == crate::calc::Asr::Hanafi {
+                    " · Hanafi Asr"
+                } else {
+                    ""
+                }
             ),
-            (
+            None => "Amozhgary (amozhgary.tv)".to_string(),
+        };
+        let mut rows = vec![
+            ("City", format!("{}, {}", city.id, city.country)),
+            ("Source", source),
+            ("Timezone", city.tz().name().to_string()),
+        ];
+        if let Some(location) = &city.location {
+            rows.push((
+                "Coordinates",
+                format!("{:.4}, {:.4}", location.latitude, location.longitude),
+            ));
+            rows.push((
+                "Hijri date",
+                "Tabular calendar; may differ by a day from moon sighting".into(),
+            ));
+        } else {
+            rows.push((
                 "Retrieved",
                 city.retrieved_at
                     .as_deref()
                     .map_or_else(|| "Unknown".into(), format_retrieved),
-            ),
-            (
+            ));
+            rows.push((
                 "Coverage",
                 match (first, last) {
                     (Some(a), Some(b)) => format!(
@@ -1055,9 +1253,16 @@ impl App {
                     ),
                     _ => "None".into(),
                 },
+            ));
+        }
+        rows.push((
+            "Cities available",
+            format!(
+                "{} in {} countries",
+                self.schedule.cities.len(),
+                self.schedule.countries().len()
             ),
-            ("Cities available", self.schedule.cities.len().to_string()),
-        ];
+        ));
         egui::Grid::new("data-grid")
             .num_columns(2)
             .spacing([24.0, 6.0])
@@ -1069,32 +1274,93 @@ impl App {
                 }
             });
         ui.add_space(6.0);
-        let refreshing = self.refreshing.contains(&self.city().id);
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    !refreshing,
-                    Button::new(if refreshing {
-                        "Refreshing…"
-                    } else {
-                        "Refresh timetable"
-                    }),
-                )
-                .clicked()
-            {
-                self.refresh();
-            }
-            ui.hyperlink_to("Open the source timetable", &self.city().source_url);
-        });
+        if !self.city().calculated() {
+            let refreshing = self.refreshing.contains(&self.city().id);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !refreshing,
+                        Button::new(if refreshing {
+                            "Refreshing…"
+                        } else {
+                            "Refresh timetable"
+                        }),
+                    )
+                    .clicked()
+                {
+                    self.refresh();
+                }
+                ui.hyperlink_to("Open the source timetable", &self.city().source_url);
+            });
+        }
         if !self.message.is_empty() {
             ui.label(text(&self.message, 13.0, ACCENT));
         }
         ui.add_space(14.0);
         ui.separator();
         ui.add_space(4.0);
-        if ui.button("Quit Kati Bang").clicked() {
-            self.events.send(Event::Quit);
+        if ui.button("Quit Kati Bang completely").clicked() {
+            let ctx = ui.ctx().clone();
+            self.quit(&ctx);
         }
+        ui.add_space(20.0);
+    }
+
+    /// The panel label, drawn piece by piece in the same left-to-right order.
+    fn panel_preview(&self, ui: &mut Ui) {
+        let panel = &self.settings.panel;
+        let now = Utc::now().timestamp();
+        Frame::new()
+            .fill(Color32::BLACK)
+            .corner_radius(8.0)
+            .inner_margin(Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if self.next.target == 0 {
+                        ui.label(text("Kati Bang · —", 14.0, Color32::WHITE));
+                        return;
+                    }
+                    if panel.show_icon {
+                        ui.add(egui::Image::from_texture((
+                            self.logo.id(),
+                            vec2(16.0, 16.0),
+                        )));
+                    }
+                    if panel.show_city {
+                        ui.label(text(&self.city().name_ckb, 14.0, Color32::WHITE));
+                    }
+                    if panel.show_prayer {
+                        ui.label(text(&self.next.prayer, 14.0, Color32::WHITE));
+                    }
+                    if panel.show_time {
+                        let shared = self.shared.lock().unwrap();
+                        ui.label(text(
+                            crate::ticker::status(&shared, now).time,
+                            14.0,
+                            Color32::WHITE,
+                        ));
+                    }
+                    if panel.show_remaining {
+                        let remaining = crate::settings::remaining_text(
+                            self.next.target - now,
+                            panel.remaining,
+                        );
+                        let any = panel.show_city || panel.show_prayer || panel.show_time;
+                        let left = if panel.show_left_word {
+                            format!("{remaining} left")
+                        } else {
+                            remaining
+                        };
+                        ui.label(text(
+                            if any { format!("· {left}") } else { left },
+                            14.0,
+                            Color32::WHITE,
+                        ));
+                    }
+                });
+            });
+        ui.label(text("Preview", 12.0, FAINT));
     }
 }
 

@@ -1,5 +1,6 @@
+use crate::calc::{self, Asr, Location, Method};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Utc};
-use chrono_tz::Asia::Baghdad;
+use chrono_tz::{Asia::Baghdad, Tz};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
@@ -16,8 +17,6 @@ pub const PRAYERS: [(&str, &str); 6] = [
 pub struct Schedule {
     #[serde(default)]
     pub retrieved_at: Option<String>,
-    #[serde(default)]
-    pub timezone: Option<String>,
     pub cities: Vec<City>,
 }
 
@@ -30,6 +29,40 @@ pub struct City {
     /// When this city's data was fetched (from the bundle or the refresh cache).
     #[serde(skip)]
     pub retrieved_at: Option<String>,
+    #[serde(skip, default = "iraq")]
+    pub country: String,
+    #[serde(skip, default = "iraq_ckb")]
+    pub country_ckb: String,
+    /// Set for cities whose times are calculated rather than published.
+    #[serde(skip)]
+    pub location: Option<Location>,
+}
+
+fn iraq() -> String {
+    "Iraq".into()
+}
+
+fn iraq_ckb() -> String {
+    "عێراق".into()
+}
+
+#[derive(Deserialize)]
+struct WorldCountry {
+    country: String,
+    country_ckb: String,
+    method: Method,
+    #[serde(default)]
+    asr: Asr,
+    cities: Vec<WorldCity>,
+}
+
+#[derive(Deserialize)]
+struct WorldCity {
+    id: String,
+    name_ckb: String,
+    lat: f64,
+    lon: f64,
+    tz: Tz,
 }
 
 #[derive(Deserialize)]
@@ -64,13 +97,20 @@ pub struct Status {
     pub prayer: String,
     pub time: String,
     pub target: i64,
+    /// Ready-made panel label, following the user's panel settings.
+    pub panel: String,
+    /// Longer description for the panel menu and tray.
+    pub detail: String,
+    pub show_icon: bool,
 }
 
 impl Status {
+    #[cfg(test)]
     pub fn minutes(&self, now: DateTime<Utc>) -> i64 {
         ((self.target - now.timestamp()).max(0) + 59) / 60
     }
 
+    #[cfg(test)]
     pub fn remaining(&self, now: DateTime<Utc>) -> String {
         let minutes = self.minutes(now);
         if minutes >= 60 {
@@ -78,18 +118,6 @@ impl Status {
         } else {
             format!("{minutes}m")
         }
-    }
-
-    pub fn label(&self, now: DateTime<Utc>) -> String {
-        if self.target == 0 {
-            return "No upcoming time".into();
-        }
-        format!(
-            "{} · {} · {} left",
-            self.prayer,
-            self.time,
-            self.remaining(now)
-        )
     }
 }
 
@@ -99,11 +127,76 @@ impl Schedule {
         for city in &mut schedule.cities {
             city.retrieved_at = schedule.retrieved_at.clone();
         }
+        let world: Vec<WorldCountry> =
+            serde_json::from_str(include_str!("../data/world-cities.json"))?;
+        let today = Utc::now().date_naive();
+        for country in world {
+            for place in country.cities {
+                let mut city = City {
+                    id: place.id,
+                    name_ckb: place.name_ckb,
+                    source_url: String::new(),
+                    months: Vec::new(),
+                    retrieved_at: None,
+                    country: country.country.clone(),
+                    country_ckb: country.country_ckb.clone(),
+                    location: Some(Location {
+                        latitude: place.lat,
+                        longitude: place.lon,
+                        tz: place.tz,
+                        method: country.method,
+                        asr: country.asr,
+                    }),
+                };
+                // Enough for today's countdown; other months are made on demand.
+                for step in [-1, 0, 1] {
+                    let index = today.year() * 12 + today.month0() as i32 + step;
+                    city.ensure_month(index.div_euclid(12), index.rem_euclid(12) as u32 + 1);
+                }
+                schedule.cities.push(city);
+            }
+        }
         Ok(schedule)
+    }
+
+    pub fn countries(&self) -> Vec<(String, String)> {
+        let mut seen = Vec::<(String, String)>::new();
+        for city in &self.cities {
+            if !seen.iter().any(|(name, _)| *name == city.country) {
+                seen.push((city.country.clone(), city.country_ckb.clone()));
+            }
+        }
+        seen
     }
 }
 
 impl City {
+    pub fn tz(&self) -> Tz {
+        self.location
+            .as_ref()
+            .map_or(Baghdad, |location| location.tz)
+    }
+
+    pub fn calculated(&self) -> bool {
+        self.location.is_some()
+    }
+
+    /// Calculate a month for a city without a published timetable.
+    pub fn ensure_month(&mut self, year: i32, month: u32) {
+        let Some(location) = &self.location else {
+            return;
+        };
+        let exists = self.months.iter().any(|m| {
+            m.days
+                .first()
+                .is_some_and(|d| (d.date.year(), d.date.month()) == (year, month))
+        });
+        if !exists && let Some(generated) = calc::month(location, year, month) {
+            self.months.push(generated);
+            self.months.sort_by_key(|m| m.days.first().map(|d| d.date));
+        }
+    }
+
     pub fn day(&self, date: NaiveDate) -> Option<&Day> {
         self.months
             .iter()
@@ -129,7 +222,8 @@ impl City {
     }
 
     pub fn next(&self, now: DateTime<Utc>) -> Status {
-        let today = now.with_timezone(&Baghdad).date_naive();
+        let tz = self.tz();
+        let today = now.with_timezone(&tz).date_naive();
         for date in [Some(today), today.succ_opt()].into_iter().flatten() {
             let Some(day) = self.day(date) else { break };
             if day.source_issue.is_some() {
@@ -139,8 +233,7 @@ impl City {
                 let Some(&time) = day.times.get(id) else {
                     continue;
                 };
-                let Some(target) = Baghdad.from_local_datetime(&date.and_time(time)).single()
-                else {
+                let Some(target) = tz.from_local_datetime(&date.and_time(time)).single() else {
                     continue;
                 };
                 if target > now {
@@ -149,6 +242,7 @@ impl City {
                         prayer: label.into(),
                         time: time.format("%H:%M").to_string(),
                         target: target.timestamp(),
+                        ..Status::default()
                     };
                 }
             }
@@ -201,7 +295,6 @@ pub fn refresh(id: &str, date: NaiveDate, path: &Path) -> Result<City, String> {
 #[derive(Deserialize)]
 struct IpLocation {
     city: Option<String>,
-    country: Option<String>,
 }
 
 pub fn detect_city() -> Option<String> {
@@ -213,9 +306,6 @@ pub fn detect_city() -> Option<String> {
         return None;
     }
     let location: IpLocation = serde_json::from_slice(&output.stdout).ok()?;
-    if location.country.as_deref() != Some("IQ") {
-        return None;
-    }
     let city = location.city?;
     Some(match city.to_lowercase().as_str() {
         "arbil" | "irbil" | "hewlêr" | "hawler" | "أربيل" => "Erbil".into(),
