@@ -429,6 +429,10 @@ impl eframe::App for App {
                 }
             }
         }
+        #[cfg(debug_assertions)]
+        if ctx.input(|input| input.viewport().close_requested()) {
+            eprintln!("close requested (quitting={})", self.quitting);
+        }
         if ctx.input(|input| input.viewport().close_requested())
             && self.settings.close_to_background
             && !self.quitting
@@ -474,7 +478,11 @@ impl App {
     fn snapshot(&mut self, ctx: &egui::Context) {
         // `KATI_BANG_TEST_CLOSE=1`: press the window's Close after a moment.
         if std::env::var_os("KATI_BANG_TEST_CLOSE").is_some() {
-            if ctx.cumulative_frame_nr() == 30 {
+            static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            static SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            let start = START.get_or_init(std::time::Instant::now);
+            if start.elapsed().as_secs() >= 6 && !SENT.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                eprintln!("test: sending Close");
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             ctx.request_repaint();
@@ -527,6 +535,75 @@ impl App {
 pub fn force_stop() -> ! {
     mark_quit();
     std::process::exit(0)
+}
+
+/// Panel countdown, tray and notifications with no window. Opening hands over to a
+/// normal instance with a window, which keeps the countdown going itself.
+fn run_headless(
+    dbus: Connection,
+    events: Events,
+    receiver: mpsc::Receiver<Event>,
+    shared: Arc<Mutex<Shared>>,
+    status: Arc<Mutex<Status>>,
+    mut schedule: Schedule,
+    selected: usize,
+) -> ! {
+    let (tray_updates, tray_receiver) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let Ok(tray) = (Tray {
+            events,
+            label: "Kati Bang".into(),
+        })
+        .spawn() else {
+            return;
+        };
+        while let Ok(label) = tray_receiver.recv() {
+            if tray.update(|tray| tray.label = label).is_none() {
+                break;
+            }
+        }
+    });
+    let mut label = String::new();
+    let mut last_day = None;
+    loop {
+        match receiver.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(Event::Open) => {
+                let _ = dbus.release_name(APP_ID);
+                if let Ok(executable) = std::env::current_exe() {
+                    let _ = std::process::Command::new(executable)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                }
+                std::process::exit(0);
+            }
+            Ok(Event::Quit) => {
+                mark_quit();
+                std::process::exit(0);
+            }
+            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => std::process::exit(0),
+        }
+        // Keep a week of times ahead, rebuilt once a day.
+        let now = Utc::now();
+        let city = &mut schedule.cities[selected];
+        let today = now.with_timezone(&city.tz()).date_naive();
+        if last_day != Some(today) {
+            last_day = Some(today);
+            if city.calculated() {
+                for date in [today, today + chrono::Days::new(7)] {
+                    city.ensure_month(date.year(), date.month());
+                }
+            }
+            shared.lock().unwrap().upcoming = ticker::upcoming(city, now);
+        }
+        let detail = status.lock().unwrap().detail.clone();
+        if detail != label {
+            label = detail;
+            let _ = tray_updates.send(label.clone());
+        }
+    }
 }
 
 fn mark_quit() {
@@ -611,6 +688,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         upcoming: ticker::upcoming(&schedule.cities[selected], Utc::now()),
     }));
     ticker::spawn(shared.clone(), shared_status.clone());
+    if background {
+        // No window: Wayland cannot hide one, so the background instance has none.
+        run_headless(dbus, events, receiver, shared, shared_status, schedule, selected);
+    }
     let app_icon = image::load_from_memory(ICON)?.into_rgba8();
     let (width, height) = app_icon.dimensions();
     let options = eframe::NativeOptions {
@@ -618,7 +699,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         multisampling: 4,
         viewport: egui::ViewportBuilder::default()
             .with_app_id(APP_ID)
-            .with_visible(!background)
             .with_decorations(false)
             .with_clamp_size_to_monitor_size(true)
             .with_icon(egui::IconData {
