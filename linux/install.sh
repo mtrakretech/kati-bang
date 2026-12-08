@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+prefix="$HOME/.local"
+data_home="${XDG_DATA_HOME:-$prefix/share}"
+app_id=io.github.katibang.KatiBang
+extension=kati-bang@katibang.github.io
+binary="${1:-$root/target/release/kati-bang}"
+
+install -Dm755 "$binary" "$prefix/bin/kati-bang"
+install -Dm755 "$root/scripts/scrape_prayer_times.py" "$prefix/share/kati-bang/scrape_prayer_times.py"
+install -Dm644 "$root/assets/kati-bang.png" "$data_home/icons/hicolor/256x256/apps/$app_id.png"
+install -Dm644 "$root/assets/OFL.txt" "$prefix/share/kati-bang/OFL.txt"
+
+mkdir -p "$data_home/applications"
+escaped="${prefix//\\/\\\\}"
+escaped="${escaped//\"/\\\"}"
+escaped="${escaped//%/%%}"
+cat > "$data_home/applications/$app_id.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Kati Bang
+Name[ckb]=کاتەکانی بانگ
+Comment=Prayer times and next prayer countdown
+Exec="$escaped/bin/kati-bang"
+Icon=$app_id
+Categories=Utility;
+StartupNotify=true
+Terminal=false
+DESKTOP
+
+if [[ ${XDG_CURRENT_DESKTOP:-} == *GNOME* ]] && command -v gnome-extensions >/dev/null; then
+    temporary="$(mktemp -d)"
+    trap 'rm -rf -- "$temporary"' EXIT
+    gnome-extensions pack "$root/linux/extension" --out-dir="$temporary"
+    gnome-extensions install --force "$temporary/$extension.shell-extension.zip"
+    if ! gnome-extensions enable "$extension"; then
+        gjs -c '
+            const settings = new imports.gi.Gio.Settings({schema_id: "org.gnome.shell"});
+            const uuid = ARGV[0];
+            const enabled = settings.get_strv("enabled-extensions");
+            if (!enabled.includes(uuid))
+                settings.set_strv("enabled-extensions", [...enabled, uuid]);
+            imports.gi.Gio.Settings.sync();
+        ' "$extension"
+        printf '%s\n' 'GNOME needs a new login session to discover the panel extension.'
+    fi
+fi

@@ -1,0 +1,6 @@
+{
+  "uuid": "kati-bang@katibang.github.io",
+  "name": "Kati Bang",
+  "description": "Show the next prayer, scheduled time, and countdown in the GNOME panel.",
+  "shell-version": ["50"]
+}
