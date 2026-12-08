@@ -69,6 +69,11 @@ impl Service {
         });
     }
 
+    /// End the process immediately, even if the window or a refresh is stuck.
+    fn force_stop(&self) {
+        force_stop();
+    }
+
     fn get_status(&self) -> String {
         serde_json::to_string(&*self.status.lock().unwrap()).unwrap_or_default()
     }
@@ -144,6 +149,12 @@ impl ksni::Tray for Tray {
             StandardItem {
                 label: "Quit".into(),
                 activate: Box::new(|tray: &mut Tray| tray.events.send(Event::Quit)),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Force stop".into(),
+                activate: Box::new(|_: &mut Tray| force_stop()),
                 ..Default::default()
             }
             .into(),
@@ -483,6 +494,13 @@ impl App {
         }
         ctx.request_repaint();
     }
+}
+
+/// Stop right now: mark it as a deliberate quit (so the panel does not restart it)
+/// and end the process without waiting for the window or background threads.
+pub fn force_stop() -> ! {
+    mark_quit();
+    std::process::exit(0)
 }
 
 fn mark_quit() {

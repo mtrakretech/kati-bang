@@ -57,6 +57,7 @@ export default class KatiBangExtension extends Extension {
         button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         button.menu.addAction('Show Kati Bang', () => this._open());
         button.menu.addAction('Quit Kati Bang completely', () => this._quit());
+        button.menu.addAction('Force stop', () => this._forceStop());
 
         button.connect('event', (_actor, event) => {
             const type = event.type();
@@ -167,6 +168,22 @@ export default class KatiBangExtension extends Extension {
             if (!result)
                 GioUnix.DesktopAppInfo.new(`${APP_ID}.desktop`)?.launch([], null);
             this._update();
+        });
+    }
+
+    // Ask the app to end at once; if it does not answer, kill the process.
+    _forceStop() {
+        this._call('ForceStop', () => {});
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
+            try {
+                GLib.mkdir_with_parents(GLib.path_get_dirname(this._quitFlag()), 0o755);
+                GLib.file_set_contents(this._quitFlag(), '');
+                Gio.Subprocess.new(['pkill', '-KILL', '-x', 'kati-bang'], Gio.SubprocessFlags.NONE);
+            } catch (error) {
+                console.warn(`Kati Bang: force stop failed: ${error.message}`);
+            }
+            this._update();
+            return GLib.SOURCE_REMOVE;
         });
     }
 

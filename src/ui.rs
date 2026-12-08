@@ -1488,14 +1488,27 @@ impl App {
             self.message = format!("Could not change start-at-login · {error}");
         }
         let mut quit = false;
+        let mut force = false;
         group(
             ui,
             "Quit",
-            "Stops the countdown and notifications until you open Kati Bang again or log in.",
+            "Stops the countdown and notifications until you open Kati Bang again or log in. Force stop ends the process immediately, even if something is stuck.",
             |ui| {
-                quit = ui.button("Quit Kati Bang completely").clicked();
+                ui.horizontal(|ui| {
+                    quit = ui.button("Quit Kati Bang completely").clicked();
+                    force = ui
+                        .add(
+                            Button::new(text("Force stop", 14.0, Color32::WHITE))
+                                .fill(Color32::from_rgb(143, 54, 61)),
+                        )
+                        .on_hover_text("End Kati Bang immediately")
+                        .clicked();
+                });
             },
         );
+        if force {
+            crate::force_stop();
+        }
         if quit {
             let ctx = ui.ctx().clone();
             self.quit(&ctx);
