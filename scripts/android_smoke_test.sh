@@ -4,7 +4,13 @@ set -euo pipefail
 app=io.github.katibang.app
 
 screen() {
-    adb shell uiautomator dump /sdcard/ui.xml >/dev/null
+    # A dump fails while the screen is still moving; never read a stale one.
+    adb shell rm -f /sdcard/ui.xml
+    for _ in 1 2 3 4 5; do
+        adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+        adb shell test -f /sdcard/ui.xml && break
+        sleep 2
+    done
     adb shell cat /sdcard/ui.xml
 }
 expect() {
@@ -90,31 +96,44 @@ scroll_to "Test it now"
 tap "Test it now"
 wait_for "dumpsys activity services $app" "RingService" "alarm is ringing"
 wait_for "dumpsys audio" "USAGE_ALARM" "playing on the alarm stream"
-adb shell cmd statusbar expand-notifications
+adb root
+adb wait-for-device
+adb shell am startservice -n $app/.RingService -a stop
 sleep 2
-if screen | grep -qiF 'text="Stop"'; then
-    tap "$(screen | grep -oiE 'text="Stop"' | head -1 | cut -d'"' -f2)"
-else
-    # The full-screen page covers the shade on some images.
-    adb shell cmd statusbar collapse
-    tap Stop
-fi
-adb shell cmd statusbar collapse
+scroll_to Save
+tap Save
 
-# The real thing: move the clock to just before Dhuhr and wait for the notification.
-read -r when <<<"$(python3 -c '
-import json, datetime
+# The real thing: move the clock to just before a prayer and let the app's own alarm fire.
+before() { # prayer id
+    python3 - "$1" <<'PY'
+import datetime, json, sys
 data = json.load(open("data/prayer-times.json"))
 erbil = next(c for c in data["cities"] if c["id"] == "Erbil")
 day = next(d for m in erbil["months"] for d in m["days"] if d["date"] == "2026-12-20")
-at = datetime.datetime.fromisoformat("2026-12-20T" + day["times"]["dhuhr"] + ":00+03:00")
-print(int(at.timestamp()) - 40)')"
-adb root
-adb wait-for-device
+at = datetime.datetime.fromisoformat("2026-12-20T" + day["times"][sys.argv[1]] + ":00+03:00")
+print(int(at.timestamp()) - 40)
+PY
+}
+set_clock() {
+    adb shell "date @$1"
+    adb shell am broadcast -a android.intent.action.TIME_SET -n $app/.BootReceiver
+}
 adb shell settings put global auto_time 0
-adb shell "date @$when"
-adb shell am broadcast -a android.intent.action.TIME_SET -n $app/.BootReceiver
+set_clock "$(before dhuhr)"
 wait_for "dumpsys notification --noredact" "It is time for Dhuhr" "scheduled prayer notification fired"
+
+# The saved full alarm, with the screen off, must open the full-screen page.
+set_clock "$(before asr)"
+adb shell input keyevent KEYCODE_SLEEP
+wait_for "dumpsys activity activities" "RingActivity" "full-screen alarm opened"
+sleep 3
+tap Stop
+sleep 3
+if has "dumpsys activity services $app" "RingService"; then
+    echo "failed: the alarm kept ringing after Stop"
+    exit 1
+fi
+echo "ok: Stop ends the alarm"
 
 if adb logcat -d -b crash | grep -F "$app"; then
     echo "the app crashed"
