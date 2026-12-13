@@ -65,7 +65,7 @@ struct WorldCity {
     tz: Tz,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Month {
     #[serde(default)]
     pub source_url: Option<String>,
@@ -75,12 +75,12 @@ pub struct Month {
 }
 
 /// A source row whose date does not exist (for example 30 February).
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ExtraRow {
     pub source_date: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Day {
     pub date: NaiveDate,
     #[serde(default)]
@@ -102,6 +102,15 @@ pub struct Status {
     /// Longer description for the panel menu and tray.
     pub detail: String,
     pub show_icon: bool,
+    /// Per-monitor labels for monitors with their own settings.
+    pub screens: BTreeMap<String, ScreenStatus>,
+}
+
+#[derive(Clone, Default, Serialize)]
+pub struct ScreenStatus {
+    pub panel: String,
+    pub show_icon: bool,
+    pub visible: bool,
 }
 
 impl Status {
@@ -159,6 +168,13 @@ impl Schedule {
         Ok(schedule)
     }
 
+    /// Index of a city by ID or Sorani name.
+    pub fn find(&self, value: &str) -> Option<usize> {
+        self.cities
+            .iter()
+            .position(|city| city.id.eq_ignore_ascii_case(value) || city.name_ckb == value)
+    }
+
     pub fn countries(&self) -> Vec<(String, String)> {
         let mut seen = Vec::<(String, String)>::new();
         for city in &self.cities {
@@ -195,6 +211,64 @@ impl City {
             self.months.push(generated);
             self.months.sort_by_key(|m| m.days.first().map(|d| d.date));
         }
+    }
+
+    /// Make sure the days around `today` exist, so the countdown never stops.
+    ///
+    /// Published timetables follow the solar year, so when a new year has not been
+    /// downloaded yet the same month of the latest saved year is used until a refresh.
+    pub fn ensure_ahead(&mut self, today: NaiveDate) {
+        let around = [-1, 0, 7].map(|offset| today + chrono::Duration::days(offset));
+        for date in around {
+            let (year, month) = (date.year(), date.month());
+            if self.calculated() {
+                self.ensure_month(year, month);
+            } else if self.day(date).is_none() {
+                self.borrow_month(year, month);
+            }
+        }
+    }
+
+    fn borrow_month(&mut self, year: i32, month: u32) {
+        let Some(source) = self
+            .months
+            .iter()
+            .filter(|m| {
+                m.days
+                    .first()
+                    .is_some_and(|d| d.date.month() == month && d.date.year() < year)
+            })
+            .max_by_key(|m| m.days.first().map(|d| d.date))
+        else {
+            return;
+        };
+        let Some(first) = NaiveDate::from_ymd_opt(year, month, 1) else {
+            return;
+        };
+        let days = first
+            .iter_days()
+            .take_while(|date| date.month() == month)
+            .filter_map(|date| {
+                // 29 February borrows the 28th.
+                let template = source
+                    .days
+                    .iter()
+                    .find(|d| d.date.day() == date.day())
+                    .or_else(|| source.days.last())?;
+                Some(Day {
+                    date,
+                    hijri_date: calc::hijri(date),
+                    weekday: Some(calc::kurdish_weekday(date.weekday()).into()),
+                    ..template.clone()
+                })
+            })
+            .collect();
+        self.months.push(Month {
+            source_url: None,
+            days,
+            extra_source_rows: Vec::new(),
+        });
+        self.months.sort_by_key(|m| m.days.first().map(|d| d.date));
     }
 
     pub fn day(&self, date: NaiveDate) -> Option<&Day> {
@@ -357,6 +431,17 @@ mod tests {
         assert_eq!(erbil.next(at("2026-12-08T06:00:00+03:00")).prayer, "نیوەڕۆ");
         assert_eq!(erbil.next(at("2026-12-08T18:11:00+03:00")).prayer, "بەیانی");
         assert_eq!(erbil.next(at("2026-12-31T23:59:00+03:00")).target, 0);
+    }
+
+    #[test]
+    fn countdown_continues_into_an_unpublished_year() {
+        let mut schedule = Schedule::bundled().unwrap();
+        let index = schedule.find("erbil").unwrap();
+        let erbil = &mut schedule.cities[index];
+        erbil.ensure_ahead(NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
+        let next = erbil.next(at("2026-12-31T23:59:00+03:00"));
+        assert_eq!(next.prayer, "بەیانی");
+        assert!(next.target > 0);
     }
 
     #[test]

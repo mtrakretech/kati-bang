@@ -1,6 +1,8 @@
 mod calc;
 mod schedule;
+mod screens;
 mod settings;
+mod sound;
 mod ticker;
 mod ui;
 
@@ -187,6 +189,9 @@ struct App {
     quitting: bool,
     zoom: f32,
     country: String,
+    screens: Vec<screens::Screen>,
+    /// Monitor being edited on the Taskbar tab; `None` edits the shared settings.
+    screen: Option<String>,
     settings_tab: ui::SettingsTab,
     dbus: Connection,
 }
@@ -223,6 +228,34 @@ impl Dirs {
 
     fn city_file(&self) -> PathBuf {
         self.config.join("city")
+    }
+
+    /// The last automatically detected city, used until detection answers again.
+    fn detected_file(&self) -> PathBuf {
+        self.config.join("detected")
+    }
+
+    fn read_city(&self, path: PathBuf, schedule: &Schedule) -> Option<usize> {
+        schedule.find(fs::read_to_string(path).ok()?.trim())
+    }
+
+    fn remember_detected(&self, id: &str) {
+        let _ = fs::create_dir_all(&self.config);
+        let _ = fs::write(self.detected_file(), id);
+    }
+
+    /// True when the published timetable should be downloaded again.
+    fn stale(&self, city: &City) -> bool {
+        if city.calculated() {
+            return false;
+        }
+        let today = Utc::now().with_timezone(&city.tz()).date_naive();
+        let recent = fs::metadata(self.cache_file(city))
+            .and_then(|file| file.modified())
+            .ok()
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .is_some_and(|age| age < Duration::from_secs(24 * 60 * 60));
+        !recent || city.day(today).is_none()
     }
 
     fn cache_file(&self, city: &City) -> PathBuf {
@@ -325,17 +358,10 @@ impl App {
     }
 
     fn refresh_if_needed(&mut self) {
-        let city = self.city();
-        if city.calculated() {
-            return;
-        }
-        let today = Utc::now().with_timezone(&city.tz()).date_naive();
-        let recent = fs::metadata(self.dirs.cache_file(city))
-            .and_then(|file| file.modified())
-            .ok()
-            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-            .is_some_and(|age| age < Duration::from_secs(24 * 60 * 60));
-        if !recent || city.day(today).is_none() {
+        let today = Utc::now().with_timezone(&self.city().tz()).date_naive();
+        let selected = self.selected;
+        self.schedule.cities[selected].ensure_ahead(today);
+        if self.dirs.stale(self.city()) {
             self.refresh();
         }
     }
@@ -395,17 +421,14 @@ impl eframe::App for App {
                     self.detecting = false;
                     if self.should_detect {
                         self.should_detect = false;
-                        let city = detected.and_then(|id| {
-                            self.schedule.cities.iter().position(|city| {
-                                city.id.eq_ignore_ascii_case(&id) || city.name_ckb == id
-                            })
-                        });
+                        let city = detected.and_then(|id| self.schedule.find(&id));
                         if let Some(index) = city {
                             self.selected = index;
                             self.message.clear();
+                            self.dirs.remember_detected(&self.city().id);
+                            self.country = self.city().country.clone();
                             self.refresh_if_needed();
                         } else {
-                            self.selected = fallback_city(&self.schedule);
                             self.message =
                                 format!("Location unavailable. Showing {}.", self.city().id);
                             self.refresh_if_needed();
@@ -481,7 +504,9 @@ impl App {
             static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
             static SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             let start = START.get_or_init(std::time::Instant::now);
-            if start.elapsed().as_secs() >= 6 && !SENT.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            if start.elapsed().as_secs() >= 6
+                && !SENT.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
                 eprintln!("test: sending Close");
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
@@ -546,9 +571,15 @@ fn run_headless(
     shared: Arc<Mutex<Shared>>,
     status: Arc<Mutex<Status>>,
     mut schedule: Schedule,
-    selected: usize,
+    mut selected: usize,
 ) -> ! {
     let (tray_updates, tray_receiver) = mpsc::channel::<String>();
+    let dirs = Dirs::new();
+    let automatic = dirs.read_city(dirs.city_file(), &schedule).is_none();
+    let detector = events.clone();
+    let refresher = events.clone();
+    let mut next_detection = std::time::Instant::now();
+    let mut next_refresh = std::time::Instant::now();
     std::thread::spawn(move || {
         let Ok(tray) = (Tray {
             events,
@@ -566,7 +597,7 @@ fn run_headless(
     let mut label = String::new();
     let mut last_day = None;
     loop {
-        match receiver.recv_timeout(std::time::Duration::from_secs(2)) {
+        match receiver.recv_timeout(Duration::from_secs(2)) {
             Ok(Event::Open) => {
                 let _ = dbus.release_name(APP_ID);
                 if let Ok(executable) = std::env::current_exe() {
@@ -582,21 +613,63 @@ fn run_headless(
                 mark_quit();
                 std::process::exit(0);
             }
-            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(Event::Refresh) => next_refresh = std::time::Instant::now(),
+            Ok(Event::Detected(found)) => {
+                if let Some(index) = found.and_then(|id| schedule.find(&id)) {
+                    // Check again hourly in case the computer moved.
+                    next_detection = std::time::Instant::now() + Duration::from_secs(3600);
+                    dirs.remember_detected(&schedule.cities[index].id);
+                    if index != selected {
+                        selected = index;
+                        last_day = None;
+                        next_refresh = std::time::Instant::now();
+                    }
+                }
+            }
+            Ok(Event::Updated(id, result)) => match result {
+                Ok(update) => {
+                    if let Some(city) = schedule.cities.iter_mut().find(|city| city.id == id) {
+                        city.merge(update);
+                        last_day = None;
+                    }
+                }
+                Err(error) => eprintln!("Could not refresh {id}: {error}"),
+            },
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => std::process::exit(0),
         }
-        // Keep a week of times ahead, rebuilt once a day.
+        // Retried every minute until the network answers.
+        if automatic && std::time::Instant::now() >= next_detection {
+            next_detection = std::time::Instant::now() + Duration::from_secs(60);
+            let events = detector.clone();
+            std::thread::spawn(move || events.send(Event::Detected(schedule::detect_city())));
+        }
+        if std::time::Instant::now() >= next_refresh {
+            next_refresh = std::time::Instant::now() + Duration::from_secs(3600);
+            let city = &schedule.cities[selected];
+            if dirs.stale(city) {
+                let id = city.id.clone();
+                let cache = dirs.cache_file(city);
+                let today = Utc::now().with_timezone(&city.tz()).date_naive();
+                let events = refresher.clone();
+                std::thread::spawn(move || {
+                    let result = schedule::refresh(&id, today, &cache);
+                    events.send(Event::Updated(id, result));
+                });
+            }
+        }
+        // Keep a week of times ahead, rebuilt when the day, city or data changes.
         let now = Utc::now();
         let city = &mut schedule.cities[selected];
         let today = now.with_timezone(&city.tz()).date_naive();
         if last_day != Some(today) {
             last_day = Some(today);
-            if city.calculated() {
-                for date in [today, today + chrono::Days::new(7)] {
-                    city.ensure_month(date.year(), date.month());
-                }
-            }
-            shared.lock().unwrap().upcoming = ticker::upcoming(city, now);
+            city.ensure_ahead(today);
+            let mut shared = shared.lock().unwrap();
+            shared.city = city.name_ckb.clone();
+            shared.city_id = city.id.clone();
+            shared.tz = city.tz();
+            shared.upcoming = ticker::upcoming(city, now);
         }
         let detail = status.lock().unwrap().detail.clone();
         if detail != label {
@@ -615,10 +688,7 @@ fn mark_quit() {
 }
 
 fn fallback_city(schedule: &Schedule) -> usize {
-    ["Akre", "Duhok"]
-        .into_iter()
-        .find_map(|id| schedule.cities.iter().position(|city| city.id == id))
-        .unwrap_or(0)
+    schedule.find("Erbil").unwrap_or(0)
 }
 
 fn initial_size() -> [f32; 2] {
@@ -670,16 +740,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             city.merge(cached);
         }
     }
-    let saved = fs::read_to_string(dirs.city_file()).ok().and_then(|saved| {
-        schedule
-            .cities
-            .iter()
-            .position(|city| city.id == saved.trim())
-    });
-    let selected = saved.unwrap_or_else(|| fallback_city(&schedule));
+    let saved = dirs.read_city(dirs.city_file(), &schedule);
+    let selected = saved
+        .or_else(|| dirs.read_city(dirs.detected_file(), &schedule))
+        .unwrap_or_else(|| fallback_city(&schedule));
     let today = Utc::now()
         .with_timezone(&schedule.cities[selected].tz())
         .date_naive();
+    schedule.cities[selected].ensure_ahead(today);
     let shared = Arc::new(Mutex::new(Shared {
         settings: settings.clone(),
         city: schedule.cities[selected].name_ckb.clone(),
@@ -690,7 +758,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ticker::spawn(shared.clone(), shared_status.clone());
     if background {
         // No window: Wayland cannot hide one, so the background instance has none.
-        run_headless(dbus, events, receiver, shared, shared_status, schedule, selected);
+        run_headless(
+            dbus,
+            events,
+            receiver,
+            shared,
+            shared_status,
+            schedule,
+            selected,
+        );
     }
     let app_icon = image::load_from_memory(ICON)?.into_rgba8();
     let (width, height) = app_icon.dimensions();
@@ -768,6 +844,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 last_day: today,
                 scrolled_view: None,
+                screens: screens::list(),
+                screen: None,
                 settings,
                 shared,
                 quitting: false,

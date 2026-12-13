@@ -17,7 +17,7 @@ export default class KatiBangExtension extends Extension {
         this._cancellable = new Gio.Cancellable();
         this._buttons = [];
         this._secondary = new Map();
-        const main = this._createButton();
+        const main = this._createButton(() => this._primaryMonitor());
         Main.panel.addToStatusArea(this.uuid, main, 0, 'right');
         this._update();
         this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => {
@@ -38,7 +38,13 @@ export default class KatiBangExtension extends Extension {
     }
 
     // Left click opens the window; right click shows Open / Quit.
-    _createButton() {
+    _primaryMonitor() {
+        const panel = (global.dashToPanel?.panels ?? []).find(
+            item => item._rightBox === Main.panel._rightBox);
+        return panel?.monitor?.index ?? Main.layoutManager.primaryIndex;
+    }
+
+    _createButton(monitor) {
         const button = new PanelMenu.Button(0.0, 'Kati Bang', false);
         const box = new St.BoxLayout({style_class: 'panel-status-indicators-box'});
         const icon = new St.Icon({icon_name: APP_ID, icon_size: 16});
@@ -72,7 +78,7 @@ export default class KatiBangExtension extends Extension {
             }
             return Clutter.EVENT_PROPAGATE;
         });
-        const entry = {button, icon, label, status};
+        const entry = {button, icon, label, status, monitor};
         this._buttons.push(entry);
         button.connect('destroy', () => {
             this._buttons = this._buttons.filter(item => item !== entry);
@@ -91,7 +97,7 @@ export default class KatiBangExtension extends Extension {
         for (const panel of panels) {
             if (this._secondary.has(panel))
                 continue;
-            const button = this._createButton();
+            const button = this._createButton(() => panel.monitor?.index);
             Main.panel.menuManager.addMenu(button.menu);
             this._secondary.set(panel, button);
             button.connect('destroy', () => this._secondary.delete(panel));
@@ -123,26 +129,37 @@ export default class KatiBangExtension extends Extension {
     _update() {
         this._syncPanels();
         this._call('GetStatus', result => {
-            let text = 'Kati Bang';
-            let detail = 'Kati Bang is not running';
-            let showIcon = true;
+            let status = null;
             if (result) {
                 const [payload] = result.deepUnpack();
-                const status = JSON.parse(payload);
-                text = status.panel || 'Kati Bang';
-                detail = status.detail || text;
-                showIcon = status.show_icon !== false;
+                status = JSON.parse(payload);
             } else if (!GLib.file_test(this._quitFlag(), GLib.FileTest.EXISTS)) {
                 this._startBackground();
             }
-            for (const {button, icon, label, status} of this._buttons) {
-                label.set_text(text);
-                label.visible = text.length > 0;
-                icon.visible = showIcon || text.length === 0;
-                status.label.set_text(detail);
-                button.set_accessible_name(detail);
+            const screens = this._screens(status?.screens ?? {});
+            for (const entry of this._buttons) {
+                const screen = screens.get(entry.monitor()) ?? status;
+                const text = screen?.panel || 'Kati Bang';
+                const detail = status ? status.detail || text : 'Kati Bang is not running';
+                entry.label.set_text(text);
+                entry.icon.visible = screen?.show_icon !== false;
+                entry.status.label.set_text(detail);
+                entry.button.set_accessible_name(detail);
+                entry.button.container.visible = screen?.visible !== false;
             }
         });
+    }
+
+    // Per-monitor settings, from connector name (DP-2) to monitor index.
+    _screens(settings) {
+        const manager = global.backend.get_monitor_manager();
+        const screens = new Map();
+        for (const [connector, screen] of Object.entries(settings)) {
+            const index = manager.get_monitor_for_connector(connector);
+            if (index >= 0)
+                screens.set(index, screen);
+        }
+        return screens;
     }
 
     // Keep the countdown alive: start the app hidden unless the user quit it.

@@ -1,15 +1,21 @@
 # Kati Bang · کاتەکانی بانگ
 
-Prayer times and a next-prayer countdown for Linux (GNOME), in Sorani Kurdish and English.
+Prayer times and a next-prayer countdown for Linux (GNOME) and Android, in Sorani Kurdish and English.
 
 - Official Amozhgary timetables for 51 cities in Iraq and the Kurdistan Region
 - 93 more cities in 41 countries with astronomically calculated times
 - GNOME panel item showing the next prayer and time remaining (right-click: Show, Quit, Force stop)
-- Notifications at each prayer time and reminders minutes before
+- Notifications at each prayer time and reminders minutes before, with its own sounds
+- Separate panel settings for each monitor
 - Today view, monthly timetable with Hijri dates, and full control over what is shown
 - Kurdish and Arabic text in the Zain font
 
-## Install
+## Android
+
+Download `kati-bang-*.apk` from [Releases](https://github.com/mtrakretech/kati-bang/releases/latest) and open it on your phone (Android 8 or newer).
+Build it with `cd android && ./gradlew assembleRelease`; set `KEYSTORE_FILE`, `KEYSTORE_PASSWORD` and `KEY_ALIAS` to sign it.
+
+## Install on Linux
 
 Download the latest `kati-bang-*-linux-x86_64.tar.gz` from Releases, then:
 

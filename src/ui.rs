@@ -1,4 +1,4 @@
-use crate::settings::Remaining;
+use crate::settings::{Panel, Remaining, ScreenPanel, Tone};
 use crate::{
     App,
     schedule::{Day, PRAYERS},
@@ -10,15 +10,15 @@ use eframe::egui::{
     Painter, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 
-const BACKGROUND: Color32 = Color32::from_rgb(14, 17, 23);
-const SIDEBAR: Color32 = Color32::from_rgb(20, 24, 32);
-const SURFACE: Color32 = Color32::from_rgb(25, 30, 40);
-const RAISED: Color32 = Color32::from_rgb(32, 38, 50);
+const BACKGROUND: Color32 = Color32::from_rgb(11, 15, 22);
+const SIDEBAR: Color32 = Color32::from_rgb(17, 22, 31);
+const SURFACE: Color32 = Color32::from_rgb(23, 29, 41);
+const RAISED: Color32 = Color32::from_rgb(33, 41, 56);
 const INK: Color32 = Color32::from_rgb(239, 240, 246);
 const MUTED: Color32 = Color32::from_rgb(161, 172, 193);
-const FAINT: Color32 = Color32::from_rgb(110, 120, 140);
-const EDGE: Color32 = Color32::from_rgb(47, 55, 70);
-const SELECTED: Color32 = Color32::from_rgb(57, 37, 34);
+const FAINT: Color32 = Color32::from_rgb(124, 136, 158);
+const EDGE: Color32 = Color32::from_rgb(44, 53, 71);
+const SELECTED: Color32 = Color32::from_rgb(58, 40, 36);
 const ACCENT: Color32 = Color32::from_rgb(255, 164, 113);
 const GOOD: Color32 = Color32::from_rgb(126, 211, 160);
 const ROW: f32 = 30.0;
@@ -335,11 +335,7 @@ impl App {
         ui.add_space(6.0);
         for (page, label) in NAV {
             let active = self.page == page;
-            let button = Button::new(text(label, 14.0, if active { ACCENT } else { MUTED }))
-                .min_size(vec2(ui.available_width(), 36.0))
-                .fill(if active { SELECTED } else { SIDEBAR })
-                .stroke(Stroke::NONE);
-            if ui.add(button).clicked() {
+            if nav_item(ui, page, label, active) {
                 self.page = page;
             }
         }
@@ -451,8 +447,10 @@ impl App {
 
         // Countdown hero with progress since the previous prayer.
         if show.countdown {
-            let rect = card(ui, 150.0);
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 156.0), Sense::hover());
             let painter = ui.painter();
+            gradient(painter, rect);
             let left = rect.left() + 20.0;
             let right = rect.right() - 20.0;
             if self.next.target > 0 {
@@ -513,7 +511,7 @@ impl App {
                         pos2(left, rect.bottom() - 34.0),
                         pos2(right, rect.bottom() - 26.0),
                     );
-                    painter.rect_filled(bar, 4.0, BACKGROUND);
+                    painter.rect_filled(bar, 4.0, BACKGROUND.gamma_multiply(0.8));
                     if let Some((start, label)) = previous {
                         let total = (target - start).num_seconds().max(1) as f32;
                         let done = ((now - start).num_seconds() as f32 / total).clamp(0.0, 1.0);
@@ -598,11 +596,18 @@ impl App {
                 };
                 painter.rect(
                     cell,
-                    12.0,
+                    14.0,
                     fill,
-                    Stroke::new(1.0, stroke),
+                    Stroke::new(if is_next { 1.5 } else { 1.0 }, stroke),
                     egui::StrokeKind::Inside,
                 );
+                if is_next {
+                    let mark = Rect::from_min_size(
+                        pos2(cell.left() + 14.0, cell.top() + 18.0),
+                        vec2(18.0, 4.0),
+                    );
+                    painter.rect_filled(mark, 2.0, ACCENT);
+                }
                 let ink = if passed { FAINT } else { INK };
                 painter.text(
                     pos2(cell.right() - 14.0, cell.top() + 12.0),
@@ -1140,15 +1145,36 @@ impl App {
     }
 
     fn settings_taskbar(&mut self, ui: &mut Ui) {
+        self.screen_picker(ui);
+        let custom = self
+            .screen
+            .as_ref()
+            .and_then(|id| self.settings.screens.get(id));
+        let visible = custom.is_none_or(|screen| screen.visible);
+        let preview = custom.map_or_else(
+            || self.settings.panel.clone(),
+            |screen| screen.panel.clone(),
+        );
         group(
             ui,
             "Preview",
             "Exactly what the GNOME panel shows now.",
             |ui| {
-                self.panel_preview(ui);
+                if visible {
+                    self.panel_preview(ui, &preview);
+                } else {
+                    ui.label(text("Hidden on this screen", 14.0, MUTED));
+                }
             },
         );
-        let panel = &mut self.settings.panel;
+        // A screen without its own settings follows the shared ones and is edited there.
+        let panel = match self.screen.clone() {
+            None => &mut self.settings.panel,
+            Some(id) => match self.settings.screens.get_mut(&id) {
+                Some(screen) if screen.visible => &mut screen.panel,
+                _ => return,
+            },
+        };
         group(
             ui,
             "Show in the panel",
@@ -1192,8 +1218,60 @@ impl App {
             },
         );
         if reset {
-            self.settings.panel = Default::default();
+            match self
+                .screen
+                .as_ref()
+                .and_then(|id| self.settings.screens.get_mut(id))
+            {
+                Some(screen) => screen.panel = Default::default(),
+                None => self.settings.panel = Default::default(),
+            }
         }
+    }
+
+    fn screen_picker(&mut self, ui: &mut Ui) {
+        let screens = self.screens.clone();
+        if screens.is_empty() {
+            return;
+        }
+        group(
+            ui,
+            "Screens",
+            "Use the same panel everywhere, or give each monitor its own.",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.screen, None, "All screens");
+                    for screen in &screens {
+                        let main = if screen.primary { " · main" } else { "" };
+                        ui.selectable_value(
+                            &mut self.screen,
+                            Some(screen.connector.clone()),
+                            format!("{} · {}{main}", screen.connector, screen.name),
+                        );
+                    }
+                });
+                let Some(id) = self.screen.clone() else {
+                    return;
+                };
+                ui.add_space(4.0);
+                let mut own = self.settings.screens.contains_key(&id);
+                if switch(ui, &mut own, "Different settings for this screen") {
+                    if own {
+                        let panel = self.settings.panel.clone();
+                        let screen = ScreenPanel {
+                            visible: true,
+                            panel,
+                        };
+                        self.settings.screens.insert(id.clone(), screen);
+                    } else {
+                        self.settings.screens.remove(&id);
+                    }
+                }
+                if let Some(screen) = self.settings.screens.get_mut(&id) {
+                    switch(ui, &mut screen.visible, "Show Kati Bang on this screen");
+                }
+            },
+        );
     }
 
     fn settings_notifications(&mut self, ui: &mut Ui) {
@@ -1205,7 +1283,21 @@ impl App {
             |ui| {
                 switch(ui, &mut notify.enabled, "Prayer notifications");
                 ui.add_enabled_ui(notify.enabled, |ui| {
-                    switch(ui, &mut notify.sound, "Play a sound")
+                    switch(ui, &mut notify.sound, "Play a sound");
+                    ui.add_enabled_ui(notify.sound, |ui| {
+                        ui.horizontal(|ui| {
+                            for (tone, label) in [
+                                (Tone::Chime, "Chime"),
+                                (Tone::Bell, "Bell"),
+                                (Tone::Desktop, "Desktop default"),
+                            ] {
+                                ui.selectable_value(&mut notify.tone, tone, label);
+                            }
+                            if notify.tone != Tone::Desktop && ui.button("Listen").clicked() {
+                                crate::sound::play(notify.tone);
+                            }
+                        });
+                    });
                 });
             },
         );
@@ -1345,7 +1437,8 @@ impl App {
             }
         }
         if !tests.is_empty() {
-            let sound = self.settings.notify.sound;
+            let notify = &self.settings.notify;
+            let sound = notify.sound.then_some(notify.tone);
             std::thread::spawn(move || {
                 if let Ok(connection) = zbus::blocking::Connection::session() {
                     for (summary, body) in tests {
@@ -1624,8 +1717,7 @@ impl App {
     }
 
     /// The panel label, drawn piece by piece in the same left-to-right order.
-    fn panel_preview(&self, ui: &mut Ui) {
-        let panel = &self.settings.panel;
+    fn panel_preview(&self, ui: &mut Ui, panel: &Panel) {
         let now = Utc::now().timestamp();
         Frame::new()
             .fill(Color32::BLACK)
@@ -1698,6 +1790,113 @@ const SETTINGS_TABS: [(SettingsTab, &str); 6] = [
     (SettingsTab::Window, "Window & startup"),
     (SettingsTab::Data, "Data & about"),
 ];
+
+/// A sidebar entry: accent bar when active, small line icon, label.
+fn nav_item(ui: &mut Ui, page: Page, label: &str, active: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    let painter = ui.painter();
+    if active || response.hovered() {
+        painter.rect_filled(rect, 10.0, if active { SELECTED } else { SURFACE });
+    }
+    if active {
+        let bar = Rect::from_center_size(pos2(rect.left() + 2.0, rect.center().y), vec2(3.0, 18.0));
+        painter.rect_filled(bar, 2.0, ACCENT);
+    }
+    let ink = if active { ACCENT } else { MUTED };
+    nav_icon(
+        painter,
+        page,
+        pos2(rect.left() + 20.0, rect.center().y),
+        ink,
+    );
+    painter.text(
+        pos2(rect.left() + 36.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.5),
+        if active { INK } else { MUTED },
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+fn nav_icon(painter: &Painter, page: Page, c: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    let line = |a: (f32, f32), b: (f32, f32)| {
+        painter.line_segment([c + vec2(a.0, a.1), c + vec2(b.0, b.1)], stroke);
+    };
+    match page {
+        // Clock.
+        Page::Today => {
+            painter.circle_stroke(c, 7.0, stroke);
+            line((0.0, 0.0), (0.0, -4.0));
+            line((0.0, 0.0), (3.0, 1.5));
+        }
+        // Calendar.
+        Page::Month => {
+            let frame = Rect::from_center_size(c + vec2(0.0, 0.5), vec2(14.0, 13.0));
+            painter.rect_stroke(frame, 2.5, stroke, egui::StrokeKind::Middle);
+            line((-7.0, -2.0), (7.0, -2.0));
+            line((-3.5, -8.0), (-3.5, -5.0));
+            line((3.5, -8.0), (3.5, -5.0));
+        }
+        // Map pin.
+        Page::Cities => {
+            painter.circle_stroke(c + vec2(0.0, -2.0), 5.5, stroke);
+            painter.circle_filled(c + vec2(0.0, -2.0), 1.8, color);
+            line((-4.2, 1.8), (0.0, 8.0));
+            line((4.2, 1.8), (0.0, 8.0));
+        }
+        // Sliders.
+        Page::Settings => {
+            for (y, x) in [(-5.0, 2.5), (0.0, -3.0), (5.0, 1.0)] {
+                line((-7.0, y), (7.0, y));
+                painter.circle_filled(c + vec2(x, y), 2.4, color);
+            }
+        }
+    }
+}
+
+/// A rounded card with a soft diagonal warm-to-surface gradient.
+fn gradient(painter: &Painter, rect: Rect) {
+    let warm = Color32::from_rgb(64, 42, 40);
+    let mut mesh = egui::Mesh::default();
+    let inner = rect.shrink(1.0);
+    let radius = 15.0;
+    let mut points = Vec::new();
+    for (corner, start) in [
+        (pos2(inner.left() + radius, inner.top() + radius), 180.0_f32),
+        (pos2(inner.right() - radius, inner.top() + radius), 270.0),
+        (pos2(inner.right() - radius, inner.bottom() - radius), 0.0),
+        (pos2(inner.left() + radius, inner.bottom() - radius), 90.0),
+    ] {
+        for step in 0..=8 {
+            let angle = (start + step as f32 * 90.0 / 8.0).to_radians();
+            points.push(corner + vec2(angle.cos(), angle.sin()) * radius);
+        }
+    }
+    let shade = |p: egui::Pos2| {
+        let x = (p.x - inner.left()) / inner.width();
+        let y = (p.y - inner.top()) / inner.height();
+        warm.lerp_to_gamma(SURFACE, ((x + y) * 0.6).clamp(0.0, 1.0))
+    };
+    mesh.colored_vertex(inner.center(), shade(inner.center()));
+    for point in &points {
+        mesh.colored_vertex(*point, shade(*point));
+    }
+    let count = points.len() as u32;
+    for i in 0..count {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % count);
+    }
+    painter.add(mesh);
+    painter.rect_stroke(
+        rect,
+        16.0,
+        Stroke::new(1.0, ACCENT.gamma_multiply(0.35)),
+        egui::StrokeKind::Inside,
+    );
+}
 
 /// A titled card grouping related settings.
 fn group(ui: &mut Ui, title: &str, hint: &str, add: impl FnOnce(&mut Ui)) {

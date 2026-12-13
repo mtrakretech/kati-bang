@@ -2,8 +2,8 @@
 //! working while the window is hidden (a hidden Wayland window gets no frames).
 
 use crate::{
-    schedule::{City, PRAYERS, Status},
-    settings::{Settings, remaining_text},
+    schedule::{City, PRAYERS, ScreenStatus, Status},
+    settings::{Panel, Settings, Tone, remaining_text},
 };
 use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -102,31 +102,62 @@ pub fn status(shared: &Shared, now: i64) -> Status {
         };
     };
     let settings = &shared.settings;
-    let panel = &settings.panel;
     let time = clock(
         next.target,
         shared.tz,
         settings.twelve_hour,
         next.source_time.as_deref(),
     );
-    let remaining = remaining_text(next.target - now, panel.remaining);
+    let label =
+        |panel: &Panel| panel_text(panel, &shared.city, next.label, &time, next.target - now);
+    let screens = settings
+        .screens
+        .iter()
+        .map(|(connector, screen)| {
+            let status = ScreenStatus {
+                panel: label(&screen.panel),
+                show_icon: screen.panel.show_icon,
+                visible: screen.visible,
+            };
+            (connector.clone(), status)
+        })
+        .collect();
+    Status {
+        city: shared.city.clone(),
+        prayer: next.label.into(),
+        time: time.clone(),
+        target: next.target,
+        panel: label(&settings.panel),
+        screens,
+        detail: format!(
+            "{} · {} at {time} · {} left",
+            shared.city_id,
+            english(next.id),
+            remaining_text(next.target - now, crate::settings::Remaining::Words)
+        ),
+        show_icon: settings.panel.show_icon,
+    }
+}
+
+fn panel_text(panel: &Panel, city: &str, prayer: &str, time: &str, seconds: i64) -> String {
+    let remaining = remaining_text(seconds, panel.remaining);
     // Built left-to-right; the Kurdish words are isolated so they keep their own order.
     let mut parts = Vec::new();
     if panel.show_city {
-        parts.push(format!("\u{2068}{}\u{2069}", shared.city));
+        parts.push(format!("\u{2068}{city}\u{2069}"));
     }
     if panel.show_prayer {
-        parts.push(format!("\u{2068}{}\u{2069}", next.label));
+        parts.push(format!("\u{2068}{prayer}\u{2069}"));
     }
     if panel.show_time {
-        parts.push(time.clone());
+        parts.push(time.to_string());
     }
     let mut text = parts.join(" ");
     if panel.show_remaining {
         let left = if panel.show_left_word {
             format!("{remaining} left")
         } else {
-            remaining.clone()
+            remaining
         };
         text = if text.is_empty() {
             left
@@ -134,28 +165,21 @@ pub fn status(shared: &Shared, now: i64) -> Status {
             format!("{text} · {left}")
         };
     }
-    Status {
-        city: shared.city.clone(),
-        prayer: next.label.into(),
-        time: time.clone(),
-        target: next.target,
-        panel: format!("\u{200E}{text}"),
-        detail: format!(
-            "{} · {} at {time} · {} left",
-            shared.city_id,
-            english(next.id),
-            remaining_text(next.target - now, crate::settings::Remaining::Words)
-        ),
-        show_icon: panel.show_icon,
-    }
+    format!("\u{200E}{text}")
 }
 
-pub fn notify(connection: &Connection, summary: &str, body: &str, sound: bool) {
+pub fn notify(connection: &Connection, summary: &str, body: &str, sound: Option<Tone>) {
     let mut hints: HashMap<&str, Value> = HashMap::new();
     hints.insert("urgency", Value::U8(1));
     hints.insert("desktop-entry", Value::from(crate::APP_ID));
-    if sound {
-        hints.insert("sound-name", Value::from("complete"));
+    match sound {
+        Some(tone) if !crate::sound::play(tone) => {
+            hints.insert("sound-name", Value::from("complete"));
+        }
+        // Silent, or we played our own sound.
+        _ => {
+            hints.insert("suppress-sound", Value::Bool(true));
+        }
     }
     let result = connection.call_method(
         Some("org.freedesktop.Notifications"),
@@ -181,13 +205,17 @@ pub fn notify(connection: &Connection, summary: &str, body: &str, sound: bool) {
 pub fn spawn(shared: Arc<Mutex<Shared>>, status: Arc<Mutex<Status>>) {
     std::thread::spawn(move || {
         let connection = Connection::session().ok();
-        let mut fired: HashSet<(i64, &'static str, u32)> = HashSet::new();
+        let log = crate::Dirs::new().cache.join("notified");
+        let mut fired: HashSet<(i64, String, u32)> = std::fs::read(&log)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         loop {
             let now = Utc::now().timestamp();
             let mut alerts = Vec::new();
             {
                 let shared = shared.lock().unwrap();
-                *status.lock().unwrap() = status_of(&shared, now);
+                *status.lock().unwrap() = self::status(&shared, now);
                 let notify = &shared.settings.notify;
                 if notify.enabled {
                     for item in &shared.upcoming {
@@ -204,7 +232,7 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, status: Arc<Mutex<Status>>) {
                             // Fire within two minutes of the moment, once.
                             if now >= at
                                 && now < at + 120
-                                && fired.insert((item.target, item.id, before))
+                                && fired.insert((item.target, item.id.to_string(), before))
                             {
                                 let time = clock(
                                     item.target,
@@ -226,13 +254,18 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, status: Arc<Mutex<Status>>) {
                                         shared.city_id
                                     )
                                 };
-                                alerts.push((summary, body, notify.sound));
+                                alerts.push((summary, body, notify.sound.then_some(notify.tone)));
                             }
                         }
                     }
                 }
             }
             fired.retain(|(target, _, _)| *target > now - 3600);
+            if !alerts.is_empty()
+                && let Ok(bytes) = serde_json::to_vec(&fired)
+            {
+                let _ = std::fs::write(&log, bytes);
+            }
             if let Some(connection) = &connection {
                 for (summary, body, sound) in alerts {
                     notify(connection, &summary, &body, sound);
@@ -241,8 +274,4 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, status: Arc<Mutex<Status>>) {
             std::thread::sleep(Duration::from_millis(1000));
         }
     });
-}
-
-fn status_of(shared: &Shared, now: i64) -> Status {
-    status(shared, now)
 }

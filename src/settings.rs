@@ -57,11 +57,39 @@ impl Default for Alert {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    #[default]
+    Chime,
+    Bell,
+    /// The desktop's own notification sound.
+    Desktop,
+}
+
+/// Panel settings for one monitor, used instead of the shared ones.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenPanel {
+    pub visible: bool,
+    pub panel: Panel,
+}
+
+impl Default for ScreenPanel {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            panel: Panel::default(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Notify {
     pub enabled: bool,
     pub sound: bool,
+    pub tone: Tone,
     pub alerts: BTreeMap<String, Alert>,
 }
 
@@ -84,6 +112,7 @@ impl Default for Notify {
         Self {
             enabled: true,
             sound: true,
+            tone: Tone::default(),
             alerts,
         }
     }
@@ -148,6 +177,8 @@ pub struct Settings {
     /// Interface scale; `None` follows the desktop text scale.
     pub zoom: Option<f32>,
     pub panel: Panel,
+    /// Per-monitor overrides, keyed by connector name.
+    pub screens: BTreeMap<String, ScreenPanel>,
     pub notify: Notify,
     pub show: Visibility,
 }
@@ -159,6 +190,7 @@ impl Default for Settings {
             close_to_background: true,
             zoom: None,
             panel: Panel::default(),
+            screens: BTreeMap::new(),
             notify: Notify::default(),
             show: Visibility::default(),
         }
