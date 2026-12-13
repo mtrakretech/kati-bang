@@ -1239,36 +1239,57 @@ impl App {
             "Screens",
             "Use the same panel everywhere, or give each monitor its own.",
             |ui| {
+                // One switch per monitor, visible without picking anything first.
+                for screen in &screens {
+                    let id = &screen.connector;
+                    let main = if screen.primary { " · main" } else { "" };
+                    let mut shown = self.settings.screens.get(id).is_none_or(|s| s.visible);
+                    let label = format!("Show on {id} · {}{main}", screen.name);
+                    if switch(ui, &mut shown, &label) {
+                        let shared = self.settings.panel.clone();
+                        let entry = self.settings.screens.entry(id.clone()).or_insert_with(|| {
+                            ScreenPanel {
+                                visible: true,
+                                panel: shared.clone(),
+                            }
+                        });
+                        entry.visible = shown;
+                        // Nothing of its own left: follow the shared settings again.
+                        if shown && entry.panel == shared {
+                            self.settings.screens.remove(id);
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                ui.label(text("Choose what each screen shows", 13.0, MUTED));
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.screen, None, "All screens");
                     for screen in &screens {
-                        let main = if screen.primary { " · main" } else { "" };
                         ui.selectable_value(
                             &mut self.screen,
                             Some(screen.connector.clone()),
-                            format!("{} · {}{main}", screen.connector, screen.name),
+                            screen.connector.clone(),
                         );
                     }
                 });
                 let Some(id) = self.screen.clone() else {
                     return;
                 };
-                ui.add_space(4.0);
+                if self.settings.screens.get(&id).is_some_and(|s| !s.visible) {
+                    ui.label(text("Hidden on this screen.", 13.0, FAINT));
+                    return;
+                }
                 let mut own = self.settings.screens.contains_key(&id);
                 if switch(ui, &mut own, "Different settings for this screen") {
                     if own {
-                        let panel = self.settings.panel.clone();
                         let screen = ScreenPanel {
                             visible: true,
-                            panel,
+                            panel: self.settings.panel.clone(),
                         };
-                        self.settings.screens.insert(id.clone(), screen);
+                        self.settings.screens.insert(id, screen);
                     } else {
                         self.settings.screens.remove(&id);
                     }
-                }
-                if let Some(screen) = self.settings.screens.get_mut(&id) {
-                    switch(ui, &mut screen.visible, "Show Kati Bang on this screen");
                 }
             },
         );

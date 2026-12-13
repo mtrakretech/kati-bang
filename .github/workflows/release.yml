@@ -73,6 +73,7 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
+          profile: pixel_6
           script: ./scripts/android_smoke_test.sh dist/*.apk
 
   release:

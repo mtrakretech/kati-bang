@@ -22,6 +22,7 @@ expect() {
 }
 tap() {
     local bounds
+    screen | grep -qF "text=\"$1\"" || { echo "nothing to tap: $1"; screen; exit 1; }
     bounds=$(screen | tr '>' '\n' | grep -F "text=\"$1\"" | grep -oE 'bounds="[^"]*"' | tail -1 | grep -oE '[0-9]+' | tr '\n' ' ')
     read -r x1 y1 x2 y2 <<<"$bounds"
     adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
@@ -82,6 +83,7 @@ expect "Permissions"
 
 # A full alarm from the editor rings in a foreground service and can be stopped.
 tap Today
+scroll_to Asr
 tap Asr
 tap "Add alarm"
 scroll_to "Test it now"

@@ -9,4 +9,4 @@
 
 ## Install
 - **Android:** download `kati-bang-0.7.0.apk` and open it. It updates 0.6.0 in place.
-- **Linux:** unchanged apart from the version number.
+- **Linux:** a hide switch for each screen at the top of Settings → Taskbar. Log out and back in after installing.
