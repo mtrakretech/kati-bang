@@ -102,6 +102,7 @@ pub struct Status {
     /// Longer description for the panel menu and tray.
     pub detail: String,
     pub show_icon: bool,
+    pub visible: bool,
     /// Per-monitor labels for monitors with their own settings.
     pub screens: BTreeMap<String, ScreenStatus>,
 }

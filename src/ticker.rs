@@ -98,6 +98,7 @@ pub fn status(shared: &Shared, now: i64) -> Status {
             panel: "Kati Bang · —".into(),
             detail: format!("{}: no upcoming time", shared.city_id),
             show_icon: true,
+            visible: shared.settings.show_panel,
             ..Status::default()
         };
     };
@@ -117,7 +118,7 @@ pub fn status(shared: &Shared, now: i64) -> Status {
             let status = ScreenStatus {
                 panel: label(&screen.panel),
                 show_icon: screen.panel.show_icon,
-                visible: screen.visible,
+                visible: settings.show_panel && screen.visible,
             };
             (connector.clone(), status)
         })
@@ -136,6 +137,7 @@ pub fn status(shared: &Shared, now: i64) -> Status {
             remaining_text(next.target - now, crate::settings::Remaining::Words)
         ),
         show_icon: settings.panel.show_icon,
+        visible: settings.show_panel,
     }
 }
 

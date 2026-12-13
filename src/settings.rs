@@ -174,6 +174,10 @@ pub struct Settings {
     pub twelve_hour: bool,
     /// Closing the window keeps Kati Bang running for the panel and notifications.
     pub close_to_background: bool,
+    /// The icon among the system tray icons.
+    pub show_tray: bool,
+    /// The countdown text in the top bar or taskbar.
+    pub show_panel: bool,
     /// Interface scale; `None` follows the desktop text scale.
     pub zoom: Option<f32>,
     pub panel: Panel,
@@ -188,6 +192,8 @@ impl Default for Settings {
         Self {
             twelve_hour: false,
             close_to_background: true,
+            show_tray: true,
+            show_panel: true,
             zoom: None,
             panel: Panel::default(),
             screens: BTreeMap::new(),

@@ -1239,6 +1239,14 @@ impl App {
             "Screens",
             "Use the same panel everywhere, or give each monitor its own.",
             |ui| {
+                let settings = &mut self.settings;
+                switch(
+                    ui,
+                    &mut settings.show_panel,
+                    "Show in the taskbar / top bar",
+                );
+                switch(ui, &mut settings.show_tray, "Show the tray icon");
+                ui.add_space(8.0);
                 // One switch per monitor, visible without picking anything first.
                 for screen in &screens {
                     let id = &screen.connector;

@@ -164,6 +164,47 @@ impl ksni::Tray for Tray {
     }
 }
 
+/// Keeps the tray icon in step with the setting and the countdown.
+fn spawn_tray(events: Events, shared: Arc<Mutex<Shared>>) -> mpsc::Sender<String> {
+    let (updates, receiver) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut tray = None;
+        let mut label = String::from("Kati Bang");
+        let mut retry = std::time::Instant::now();
+        loop {
+            let show = shared.lock().unwrap().settings.show_tray;
+            if show && tray.is_none() && std::time::Instant::now() >= retry {
+                retry = std::time::Instant::now() + Duration::from_secs(10);
+                // At login the tray host can start after us; register when it does.
+                tray = Tray {
+                    events: events.clone(),
+                    label: label.clone(),
+                }
+                .assume_sni_available(true)
+                .spawn()
+                .inspect_err(|error| eprintln!("Could not show the tray icon: {error}"))
+                .ok();
+            } else if !show && let Some(handle) = tray.take() {
+                handle.shutdown().wait();
+                retry = std::time::Instant::now();
+            }
+            match receiver.recv_timeout(Duration::from_secs(1)) {
+                Ok(next) => {
+                    label = receiver.try_iter().last().unwrap_or(next);
+                    if let Some(handle) = &tray
+                        && handle.update(|tray| tray.label = label.clone()).is_none()
+                    {
+                        tray = None;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    });
+    updates
+}
+
 struct App {
     schedule: Schedule,
     selected: usize,
@@ -573,32 +614,20 @@ fn run_headless(
     mut schedule: Schedule,
     mut selected: usize,
 ) -> ! {
-    let (tray_updates, tray_receiver) = mpsc::channel::<String>();
+    let tray_updates = spawn_tray(events.clone(), shared.clone());
     let dirs = Dirs::new();
     let automatic = dirs.read_city(dirs.city_file(), &schedule).is_none();
     let detector = events.clone();
     let refresher = events.clone();
     let mut next_detection = std::time::Instant::now();
     let mut next_refresh = std::time::Instant::now();
-    std::thread::spawn(move || {
-        let Ok(tray) = (Tray {
-            events,
-            label: "Kati Bang".into(),
-        })
-        .spawn() else {
-            return;
-        };
-        while let Ok(label) = tray_receiver.recv() {
-            if tray.update(|tray| tray.label = label).is_none() {
-                break;
-            }
-        }
-    });
     let mut label = String::new();
     let mut last_day = None;
     loop {
         match receiver.recv_timeout(Duration::from_secs(2)) {
             Ok(Event::Open) => {
+                // Let the tray click or D-Bus call that asked for this get its reply.
+                std::thread::sleep(Duration::from_millis(200));
                 let _ = dbus.release_name(APP_ID);
                 if let Ok(executable) = std::env::current_exe() {
                     let _ = std::process::Command::new(executable)
@@ -798,23 +827,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ctx.request_repaint();
                 }
             });
-            let (tray_updates, tray_receiver) = mpsc::channel();
-            let tray_events = events.clone();
-            std::thread::spawn(move || {
-                let Ok(tray) = (Tray {
-                    events: tray_events,
-                    label: "Kati Bang".into(),
-                })
-                .spawn() else {
-                    return;
-                };
-                while let Ok(label) = tray_receiver.recv() {
-                    let label = tray_receiver.try_iter().last().unwrap_or(label);
-                    if tray.update(|tray| tray.label = label).is_none() {
-                        break;
-                    }
-                }
-            });
+            let tray_updates = spawn_tray(events.clone(), shared.clone());
             let mut app = App {
                 schedule,
                 selected,
