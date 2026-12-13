@@ -32,6 +32,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: android-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: android-
       - name: Restore the signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -42,7 +50,13 @@ jobs:
           KEYSTORE_FILE: ${{ runner.temp }}/release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: katibang
-        run: ./gradlew testDebugUnitTest assembleRelease --console=plain
+        # Maven Central sometimes rate-limits the runners; finished downloads are kept.
+        run: |
+          for attempt in 1 2 3 4; do
+            ./gradlew testDebugUnitTest assembleRelease --console=plain && exit 0
+            sleep $((attempt * 60))
+          done
+          exit 1
       - name: Verify the signature and name the APK
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
