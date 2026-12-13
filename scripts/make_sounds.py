@@ -32,9 +32,9 @@ def render(notes, length, decay):
     return [int(s / peak * 0.82 * 32767) for s in samples]
 
 
-def save(name, data):
-    for path in (ROOT / "assets/sounds" / f"{name}.wav",
-                 ROOT / "android/app/src/main/res/raw" / f"{name}.wav"):
+def save(name, data, desktop=True):
+    android = ROOT / "android/app/src/main/res/raw" / f"{name}.wav"
+    for path in (ROOT / "assets/sounds" / f"{name}.wav", android) if desktop else (android,):
         path.parent.mkdir(parents=True, exist_ok=True)
         with wave.open(str(path), "wb") as out:
             out.setnchannels(1)
@@ -43,8 +43,20 @@ def save(name, data):
             out.writeframes(struct.pack(f"<{len(data)}h", *data))
 
 
+def android_only(name, data):
+    save(name, data, desktop=False)
+
+
 if __name__ == "__main__":
     # Chime: a rising D major arpeggio. Bell: two slow strikes a fifth apart.
     save("chime", render([(0.0, 587.33, 0.8), (0.22, 739.99, 0.8),
                           (0.44, 880.0, 0.9), (0.68, 1174.66, 0.7)], 2.8, 2.2))
     save("bell", render([(0.0, 523.25, 1.0), (0.9, 783.99, 0.75)], 3.4, 1.4))
+    # Android alarm tones: brighter and denser so they wake, and loop cleanly.
+    android_only("dawn", render([(i * 0.32, f, 0.9) for i, f in enumerate(
+        (392.0, 493.88, 587.33, 783.99, 987.77, 783.99, 587.33, 493.88))], 3.6, 2.6))
+    android_only("pulse", render([(i * 0.28 + (i // 4) * 0.45, 1046.5, 1.0) for i in range(8)], 3.4, 7.0))
+    android_only("marimba", render([(i * 0.16, f, 1.0) for i, f in enumerate(
+        (659.25, 783.99, 1046.5, 783.99) * 3)], 2.6, 6.0))
+    android_only("call", render([(0.0, 440.0, 1.0), (0.7, 659.25, 1.0), (1.4, 587.33, 0.9),
+                                 (2.1, 554.37, 0.9), (2.8, 440.0, 1.0)], 4.6, 1.1))

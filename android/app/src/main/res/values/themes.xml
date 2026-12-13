@@ -2,5 +2,10 @@
     <style name="Theme.KatiBang" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/background</item>
     </style>
-    <color name="background">#0F131B</color>
+    <style name="Theme.KatiBang.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.KatiBang</item>
+    </style>
+    <color name="background">#0B0E1A</color>
 </resources>

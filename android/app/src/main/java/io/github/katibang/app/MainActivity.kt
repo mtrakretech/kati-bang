@@ -1,79 +1,109 @@
 package io.github.katibang.app
 
-import android.Manifest
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import kotlin.concurrent.thread
+import androidx.compose.ui.unit.dp
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 
 class MainActivity : ComponentActivity() {
     /** Bumped whenever settings, city or data change, so the screens read them again. */
-    private var version by mutableIntStateOf(0)
+    private var rev by mutableIntStateOf(0)
 
     private fun changed() {
-        version++
+        rev++
         Alarms.schedule(this)
+        Ongoing.update(this)
         PrayerWidget.update(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             val prefs = remember { Prefs(this) }
-            AppTheme(prefs, version) {
-                AskForNotifications(prefs)
-                App(version, ::changed, ::refresh, ::openAlarmSettings)
-            }
+            val theme = rev.let { prefs.theme }
+            AppTheme(theme, rev.let { prefs.dynamicColor }) { App(rev, ::changed) }
         }
     }
 
     override fun onResume() {
         super.onResume()
         changed()
+        val prefs = Prefs(this)
+        if (prefs.onboarded && prefs.autoLocation && Locator.allowed(this)) {
+            val before = prefs.city
+            Locator.apply(this) { city, _ -> if (city != null && city.id != before) changed() }
+        }
     }
+}
 
-    private fun refresh(done: (Boolean) -> Unit) {
-        val city = Repository.selected(this)
-        val app = applicationContext
-        thread {
-            val ok = runCatching { Refresh.update(app, city) }.isSuccess
-            runOnUiThread {
-                if (ok) changed()
-                done(ok)
+@Composable
+fun App(rev: Int, changed: () -> Unit, start: Page = Page.Today) {
+    val context = LocalContext.current
+    val prefs = remember { Prefs(context) }
+    var page by rememberSaveable { mutableStateOf(start) }
+    var cities by rememberSaveable { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Rule?>(null) }
+    var prayer by remember { mutableStateOf<Prayer?>(null) }
+    val city = remember(rev) { Repository.selected(context) }
+    val onboarded = remember(rev) { prefs.onboarded }
+    val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    // Room for the floating tab bar.
+    val padding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 100.dp + bottom)
+
+    Surface(Modifier.fillMaxSize()) {
+        if (cities) {
+            BackHandler { cities = false }
+            Box(Modifier.statusBarsPadding()) {
+                CitiesPage(city, PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp + bottom), changed) { cities = false }
+            }
+        } else if (!onboarded) {
+            Onboarding(city, rev, changed, { cities = true }) {
+                prefs.onboarded = true
+                changed()
+            }
+        } else {
+            BackHandler(page != Page.Today) { page = Page.Today }
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                    when (page) {
+                        Page.Today -> TodayPage(city, rev, padding, { prayer = it }, { cities = true }, changed)
+                        Page.Calendar -> CalendarPage(city, rev, padding)
+                        Page.Alarms -> AlarmsPage(rev, padding, { editing = it }, changed)
+                        Page.Tools -> ToolsPage(city, rev, padding)
+                        Page.Settings -> SettingsPage(city, rev, padding, { cities = true }, changed)
+                    }
+                }
+                GlassTabBar(page, { page = it }, Modifier.align(Alignment.BottomCenter))
             }
         }
     }
-
-    private fun openAlarmSettings() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
-        }
+    prayer?.let { tapped ->
+        PrayerSheet(tapped, city, rev, { prayer = null }, { prayer = null; editing = it }, changed)
     }
-
-    @Composable
-    private fun AskForNotifications(prefs: Prefs) {
-        val context = LocalContext.current
-        val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { changed() }
-        LaunchedEffect(Unit) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !prefs.asked && !Alarms.allowed(context)) {
-                prefs.asked = true
-                ask.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-    }
+    editing?.let { rule -> RuleEditor(rule, changed) { editing = null } }
 }

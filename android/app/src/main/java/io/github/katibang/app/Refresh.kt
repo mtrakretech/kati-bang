@@ -39,7 +39,7 @@ object Refresh {
                 // The source writes afternoon prayers on a 12-hour clock.
                 "%02d:%02d".format(java.util.Locale.ROOT, if (index >= 3 && hour < 12) hour + 12 else hour, minute)
             }
-            val entry = JSONObject().put("date", valid.toString())
+            val entry = JSONObject().put("date", valid.toString()).put("hijri_date", values[2])
                 .put("times", JSONObject(PRAYERS.map { it.id }.zip(times).toMap()))
             if (times != times.sorted()) entry.put("source_issue", "times_out_of_order")
             days.put(entry)

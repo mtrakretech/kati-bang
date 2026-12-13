@@ -7,6 +7,7 @@ Prayer times and a next-prayer countdown for Linux (GNOME) and Android, in Soran
 - GNOME panel item showing the next prayer and time remaining (right-click: Show, Quit, Force stop)
 - Notifications at each prayer time and reminders minutes before, with its own sounds
 - Separate panel settings for each monitor
+- Android: unlimited alarms per prayer, own sounds, full-screen alarms, widget, Qibla, tasbih, prayer tracker and JSON timetable upload
 - Today view, monthly timetable with Hijri dates, and full control over what is shown
 - Kurdish and Arabic text in the Zain font
 

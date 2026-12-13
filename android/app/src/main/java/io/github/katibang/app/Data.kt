@@ -43,15 +43,21 @@ class City(
     private val hanafi: Boolean = false,
     private val published: MutableMap<LocalDate, Map<String, LocalTime>> = mutableMapOf(),
 ) {
-    val calculated get() = method != null
+    var adjustments: Map<String, Int> = emptyMap()
+    var imported = false
+    /** Hijri dates as published, which follow the moon rather than the tabular calendar. */
+    private val moon = mutableMapOf<LocalDate, String>()
+    val calculated get() = method != null && !imported
 
     fun day(date: LocalDate): Day? {
-        val times = if (method != null) {
-            Calc.times(date, latitude!!, longitude!!, zone, method, hanafi)
-        } else {
+        // An imported timetable wins over calculation; dates it lacks are still calculated.
+        val times = if (method == null) {
             published[date] ?: borrowed(date)
+        } else {
+            published[date] ?: Calc.times(date, latitude!!, longitude!!, zone, method, hanafi)
         } ?: return null
-        return Day(date, Calc.hijri(date), WEEKDAYS[date.dayOfWeek.value - 1], times)
+        val adjusted = times.mapValues { (id, time) -> time.plusMinutes((adjustments[id] ?: 0).toLong()) }
+        return Day(date, moon[date] ?: Calc.hijri(date), WEEKDAYS[date.dayOfWeek.value - 1], adjusted)
     }
 
     /** Published tables follow the solar year, so a later year reuses the latest saved one. */
@@ -75,7 +81,9 @@ class City(
                 // The source lists some days out of order; never count down to those.
                 if (day.has("source_issue")) continue
                 val times = day.getJSONObject("times")
-                published[LocalDate.parse(day.getString("date"))] =
+                val date = LocalDate.parse(day.getString("date"))
+                day.optString("hijri_date").takeIf { it.isNotEmpty() }?.let { moon[date] = it }
+                published[date] =
                     PRAYERS.associate { it.id to LocalTime.parse(times.getString(it.id)) }
             }
         }
@@ -156,7 +164,47 @@ fun nearest(cities: List<City>, latitude: Double, longitude: Double): City? {
     }
 }
 
-/** All cities, loaded once per process, with any downloaded months on top. */
+/** Cities of an uploaded file in the Amozhgary format: the whole file or a single city. */
+fun timetableCities(text: String): List<Pair<String, JSONArray>> {
+    val root = JSONObject(text.trim().removePrefix("\uFEFF"))
+    val cities = root.optJSONArray("cities") ?: JSONArray().put(root)
+    return (0 until cities.length()).map {
+        val city = cities.getJSONObject(it)
+        city.getString("id") to city.getJSONArray("months")
+    }
+}
+
+/** Apply an upload to `cities`; returns (cities, days) changed. Throws on a bad file. */
+fun importInto(cities: List<City>, text: String): Pair<Int, Int> {
+    val parsed = timetableCities(text)
+    // Validate everything before changing anything.
+    var days = 0
+    for ((_, months) in parsed) {
+        for (m in 0 until months.length()) {
+            val list = months.getJSONObject(m).getJSONArray("days")
+            for (d in 0 until list.length()) {
+                val day = list.getJSONObject(d)
+                LocalDate.parse(day.getString("date"))
+                val times = day.getJSONObject("times")
+                PRAYERS.forEach { LocalTime.parse(times.getString(it.id)) }
+                days++
+            }
+        }
+    }
+    val known = parsed.mapNotNull { (id, months) ->
+        cities.firstOrNull { it.id.equals(id, ignoreCase = true) }?.let { it to months }
+    }
+    require(days > 0 && known.isNotEmpty()) { "No matching city in this file" }
+    known.forEach { (city, months) ->
+        city.add(months)
+        city.imported = true
+    }
+    return known.size to known.sumOf { (_, months) ->
+        (0 until months.length()).sumOf { months.getJSONObject(it).getJSONArray("days").length() }
+    }
+}
+
+/** All cities, loaded once per process, with downloads and then uploads on top. */
 object Repository {
     @Volatile private var cached: List<City>? = null
 
@@ -164,10 +212,12 @@ object Repository {
         cached ?: run {
             fun asset(name: String) = context.assets.open(name).bufferedReader().use { it.readText() }
             parseCities(asset("prayer-times.json"), asset("world-cities.json")).also { list ->
-                list.filter { !it.calculated }.forEach { city ->
+                list.forEach { city ->
                     val file = cacheFile(context, city.id)
                     if (file.exists()) runCatching { city.add(JSONArray(file.readText())) }
                 }
+                val upload = importFile(context)
+                if (upload.exists()) runCatching { importInto(list, upload.readText()) }
                 cached = list
             }
         }
@@ -175,9 +225,37 @@ object Repository {
 
     fun cacheFile(context: Context, id: String) = File(context.filesDir, "months-$id.json")
 
+    private fun importFile(context: Context) = File(context.filesDir, "imported.json")
+
+    fun imported(context: Context) = importFile(context).exists()
+
+    /** Merge the upload with earlier ones so several files can be added one by one. */
+    fun import(context: Context, text: String): Pair<Int, Int> {
+        val result = importInto(cities(context), text)
+        val file = importFile(context)
+        val merged = linkedMapOf<String, JSONArray>()
+        val sources = if (file.exists()) listOf(file.readText(), text) else listOf(text)
+        sources.forEach { source ->
+            timetableCities(source).forEach { (id, months) ->
+                val all = merged.getOrPut(id) { JSONArray() }
+                for (m in 0 until months.length()) all.put(months.get(m))
+            }
+        }
+        val cities = JSONArray(merged.map { (id, months) -> JSONObject().put("id", id).put("months", months) })
+        file.writeText(JSONObject().put("cities", cities).toString())
+        return result
+    }
+
+    fun resetImport(context: Context) {
+        importFile(context).delete()
+        cached = null
+    }
+
     fun selected(context: Context): City {
         val cities = cities(context)
-        val id = Prefs(context).city
-        return cities.firstOrNull { it.id == id } ?: cities.first { it.id == "Erbil" }
+        val prefs = Prefs(context)
+        val city = cities.firstOrNull { it.id == prefs.city } ?: cities.first { it.id == "Erbil" }
+        city.adjustments = PRAYERS.associate { it.id to prefs.adjustment(it.id) }
+        return city
     }
 }

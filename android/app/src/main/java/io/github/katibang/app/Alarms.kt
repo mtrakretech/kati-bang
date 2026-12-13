@@ -2,128 +2,115 @@ package io.github.katibang.app
 
 import android.Manifest
 import android.app.AlarmManager
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
-import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
-import androidx.core.app.NotificationCompat
+import android.os.PowerManager
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 fun formatTime(time: java.time.LocalTime, twelve: Boolean): String =
-    time.format(DateTimeFormatter.ofPattern(if (twelve) "hh:mm a" else "HH:mm", Locale.US))
+    time.format(DateTimeFormatter.ofPattern(if (twelve) "h:mm a" else "HH:mm", Locale.US))
+
+fun launchIntent(context: Context): PendingIntent = PendingIntent.getActivity(
+    context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+)
 
 /**
- * Only the next alarm is set. When it fires, the following one is scheduled, so there is
- * never a pile of stale alarms after a change of city or settings.
+ * Only the next moment is set. When it fires the following one is scheduled, so there is
+ * never a pile of stale alarms after a change of city, rules or settings.
  */
 object Alarms {
     private const val ACTION = "io.github.katibang.app.PRAYER"
 
-    private data class Due(val at: Instant, val event: Event, val before: Int)
-
-    private fun pending(context: Context, intent: Intent) = PendingIntent.getBroadcast(
-        context, 0, intent.setClass(context, AlarmReceiver::class.java).setAction(ACTION),
+    private fun pending(context: Context, code: Int, intent: Intent) = PendingIntent.getBroadcast(
+        context, code, intent.setClass(context, AlarmReceiver::class.java).setAction(ACTION),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     fun canBeExact(context: Context) = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
         context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
+    fun notificationsAllowed(context: Context) = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    fun fullScreenAllowed(context: Context) = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+        context.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
+
+    fun batteryUnrestricted(context: Context) =
+        context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+
+    private fun set(context: Context, at: Instant, operation: PendingIntent, loud: Boolean) {
+        val manager = context.getSystemService(AlarmManager::class.java)
+        val millis = at.toEpochMilli()
+        when {
+            // Alarm-clock alarms are never delayed by battery saving.
+            canBeExact(context) && loud ->
+                manager.setAlarmClock(AlarmManager.AlarmClockInfo(millis, launchIntent(context)), operation)
+            canBeExact(context) -> manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, operation)
+            else -> manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, operation)
+        }
+    }
+
     fun schedule(context: Context, after: Instant = Instant.now()) {
         val prefs = Prefs(context)
         val city = Repository.selected(context)
-        val manager = context.getSystemService(AlarmManager::class.java)
-        manager.cancel(pending(context, Intent()))
-
-        // Every moment something should happen: notifications, plus each prayer for the widget.
-        val due = city.events(after).flatMap { event ->
-            val alert = prefs.alert(event.prayer.id)
-            listOfNotNull(
-                Due(event.at, event, 0),
-                alert.before.takeIf { it > 0 }?.let { Due(event.at.minusSeconds(it * 60L), event, it) },
-            )
-        }.filter { it.at.isAfter(after) }.minByOrNull { it.at } ?: return
-
-        val intent = Intent()
-            .putExtra("prayer", due.event.prayer.id)
-            .putExtra("before", due.before)
-            .putExtra("time", due.event.time.toString())
-            .putExtra("at", due.at.toEpochMilli())
-        val operation = pending(context, intent)
-        val millis = due.at.toEpochMilli()
-        if (canBeExact(context)) {
-            manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, operation)
-        } else {
-            manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, operation)
-        }
+        context.getSystemService(AlarmManager::class.java).cancel(pending(context, 0, Intent()))
+        val rules = if (prefs.notifications) prefs.rules else emptyList()
+        val due = nextDue(city, rules, after) ?: return
+        val intent = Intent().putExtra("at", due.at.toEpochMilli())
+        set(context, due.at, pending(context, 0, intent), due.rules.isNotEmpty())
+        Ongoing.update(context)
     }
 
-    private fun channel(context: Context, tone: Tone): String {
-        val id = "prayer_${tone.name.lowercase()}"
-        val channel = NotificationChannel(id, "Prayer times · ${tone.label}", NotificationManager.IMPORTANCE_HIGH)
-        val sound = when (tone) {
-            Tone.Chime -> R.raw.chime
-            Tone.Bell -> R.raw.bell
-            else -> null
-        }
-        if (sound != null) {
-            val uri = Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/$sound")
-            val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build()
-            channel.setSound(uri, attributes)
-        } else if (tone == Tone.Silent) {
-            channel.setSound(null, null)
-        }
-        context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        return id
-    }
-
-    fun allowed(context: Context) = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-
-    fun notify(context: Context, prayer: Prayer, time: String, before: Int) {
-        if (!allowed(context)) return
-        val city = Repository.selected(context)
-        val prefs = Prefs(context)
-        val body = if (before == 0) "It is time for ${prayer.english} in ${city.id}."
-        else "${prayer.english} in $before minutes in ${city.id}."
-        val open = PendingIntent.getActivity(
-            context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notification = NotificationCompat.Builder(context, channel(context, prefs.tone))
-            .setSmallIcon(R.drawable.ic_notification)
-            .setColor(0xFFFFA471.toInt())
-            .setContentTitle("${prayer.kurdish} · $time")
-            .setContentText(body)
-            .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setContentIntent(open)
-            .setAutoCancel(true)
-            .build()
-        context.getSystemService(NotificationManager::class.java)
-            .notify(PRAYERS.indexOf(prayer) * 2 + if (before > 0) 1 else 0, notification)
+    fun snooze(context: Context, rule: Rule, minutes: Int, title: String, body: String) {
+        val at = Instant.now().plusSeconds(minutes * 60L)
+        val intent = Intent().putExtra("snooze", rule.toJson().toString()).putExtra("title", title).putExtra("body", body)
+        set(context, at, pending(context, 1, intent), true)
     }
 
     fun fired(context: Context, intent: Intent) {
-        val prefs = Prefs(context)
-        val prayer = PRAYERS.firstOrNull { it.id == intent.getStringExtra("prayer") } ?: return
-        val before = intent.getIntExtra("before", 0)
-        val at = Instant.ofEpochMilli(intent.getLongExtra("at", 0))
-        val time = java.time.LocalTime.parse(intent.getStringExtra("time") ?: return)
-        val wanted = if (before > 0) true else prefs.alert(prayer.id).atTime
-        // A very late alarm (phone was off) would only be confusing.
-        if (prefs.notifications && wanted && Instant.now().isBefore(at.plusSeconds(600))) {
-            notify(context, prayer, formatTime(time, prefs.twelveHour), before)
+        intent.getStringExtra("snooze")?.let {
+            val rule = Rule.fromJson(org.json.JSONObject(it))
+            Ring.start(context, rule, intent.getStringExtra("title").orEmpty(), intent.getStringExtra("body").orEmpty())
+            return
         }
-        // Two things can share a minute, so continue from this alarm's own time.
+        val at = Instant.ofEpochMilli(intent.getLongExtra("at", 0))
+        val prefs = Prefs(context)
+        val city = Repository.selected(context)
+        val due = nextDue(city, if (prefs.notifications) prefs.rules else emptyList(), at.minusMillis(1))
+        // A very late alarm (the phone was off) would only be confusing.
+        if (due != null && due.at == at && Instant.now().isBefore(at.plusSeconds(600))) {
+            // Several rules may share a minute: a full alarm wins, then the loudest.
+            val rule = due.rules.maxWithOrNull(compareBy<Rule> { it.style == Style.Alarm }.thenBy { it.volume })
+            if (rule != null) {
+                val prayer = due.event.prayer
+                val title = "${prayer.kurdish} · ${formatTime(due.event.time, prefs.twelveHour)}"
+                val body = when {
+                    rule.offset == 0 -> "It is time for ${prayer.english} in ${city.id}."
+                    rule.offset < 0 -> "${prayer.english} in ${-rule.offset} minutes in ${city.id}."
+                    else -> "${prayer.english} was ${rule.offset} minutes ago in ${city.id}."
+                }
+                Ring.start(context, rule, title, body)
+            }
+        }
         schedule(context, maxOf(at, Instant.now().minusSeconds(60)))
+    }
+
+    fun openSettings(context: Context, action: String) {
+        val uri = Uri.parse("package:${context.packageName}")
+        // Some phones lack a specific page; the app's own settings page always exists.
+        runCatching { context.startActivity(Intent(action, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure {
+            context.startActivity(
+                Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
     }
 }
 
@@ -134,10 +121,11 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 }
 
-/** Restores the alarm after a restart, an update or a clock change. */
+/** Restores the alarm after a restart, an update or a clock change, and the pinned notification. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Alarms.schedule(context)
+        Ongoing.update(context)
         PrayerWidget.update(context)
     }
 }
