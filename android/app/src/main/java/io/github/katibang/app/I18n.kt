@@ -441,5 +441,23 @@ open class Strings {
     open val previousSurah = "Previous surah"
     open val surah = "Surah"
 
+    // Google Fonts
+    open val googleFonts = "Google Fonts"
+    open val googleFontsHint = "Download any font from Google Fonts and use it like the built-in ones. It works offline after that."
+    open val searchFonts = "Search fonts"
+    open val downloadFont = "Download"
+    open val installedFont = "Downloaded"
+    open val typedFont = "Download this name"
+    open val fromGoogleFonts = "From Google Fonts"
+    open val removeFont = "Remove font"
+    open val catalogOffline = "Could not load the full list. Popular fonts are shown, or type a font's exact name."
+    open fun fontNotFound(name: String) = "Google Fonts has no font called \"$name\"."
+    open val fontFailed = "Could not download the font. Check the internet and try again."
+    open fun fontMissingLetters(name: String) = "$name is downloaded, but it cannot draw this language's letters."
+
+    // Short tab labels; the page titles use the full words.
+    open val tabAlarms get() = alarms
+    open val tabTools get() = tools
+
     object English : Strings()
 }

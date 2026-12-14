@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.FontDownload
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Translate
@@ -47,12 +50,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +65,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -130,10 +136,23 @@ fun LanguagePicker(set: (Lang) -> Unit) {
     }
 }
 
-/** A list of fonts, each drawn in itself. */
+/** A list of fonts, each drawn in itself, and any font from Google Fonts to download. */
 @Composable
-private fun FontSheet(title: String, fonts: List<AppFont>, selected: String, sample: String, close: () -> Unit, pick: (AppFont) -> Unit) {
+private fun FontSheet(
+    title: String,
+    fonts: List<AppFont>,
+    selected: String,
+    sample: String,
+    needs: Lang,
+    close: () -> Unit,
+    pick: (AppFont) -> Unit,
+) {
+    val context = LocalContext.current
     val s = LocalLoc.current.s
+    val colors = MaterialTheme.colorScheme
+    var query by rememberSaveable { mutableStateOf("") }
+    var missing by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { GoogleFonts.loadCatalog() }
     Sheet(close) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 16.dp),
@@ -144,16 +163,14 @@ private fun FontSheet(title: String, fonts: List<AppFont>, selected: String, sam
                 val chosen = font.id == selected
                 Card(
                     onClick = { pick(font) },
-                    colors = CardDefaults.cardColors(
-                        if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ),
+                    colors = CardDefaults.cardColors(if (chosen) colors.primaryContainer else colors.surfaceContainerHigh),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(
                                 if (font.id == "system") s.systemFont else font.name,
-                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
                             )
                             Text(
                                 sample, maxLines = 1,
@@ -162,14 +179,77 @@ private fun FontSheet(title: String, fonts: List<AppFont>, selected: String, sam
                                     fontSize = MaterialTheme.typography.titleLarge.fontSize * font.scale,
                                 ),
                             )
-                            if (font.script == Script.Arabic) {
-                                Text(s.onlyArabic, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                            when {
+                                font.downloaded -> Text(s.fromGoogleFonts, style = MaterialTheme.typography.labelSmall, color = colors.outline)
+                                font.script == Script.Arabic -> Text(s.onlyArabic, style = MaterialTheme.typography.labelSmall, color = colors.outline)
                             }
                         }
-                        if (chosen) Icon(Icons.Rounded.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
+                        if (chosen) {
+                            Icon(Icons.Rounded.CheckCircle, null, tint = colors.primary)
+                        } else if (font.downloaded) {
+                            IconButton({ GoogleFonts.remove(context, font) }) { Icon(Icons.Rounded.Delete, s.removeFont, tint = colors.onSurfaceVariant) }
+                        }
                     }
                 }
             }
+
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Text(s.googleFonts, style = MaterialTheme.typography.titleMedium)
+            Text(s.googleFontsHint, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            OutlinedTextField(
+                query, { query = it }, Modifier.fillMaxWidth(),
+                label = { Text(s.searchFonts) }, singleLine = true,
+                leadingIcon = { Icon(Icons.Rounded.Search, null) }, shape = MaterialTheme.shapes.large,
+            )
+            val arabicOnly = needs != Lang.En
+            val source = GoogleFonts.catalog.ifEmpty { GoogleFonts.FEATURED }
+            val q = query.trim().lowercase()
+            val shown = source.filter { (!arabicOnly || it.arabic) && (q.isEmpty() || q in it.name.lowercase()) }.take(40)
+            val have = GoogleFonts.installed.map { it.name.lowercase() }.toSet()
+            if (GoogleFonts.loadingCatalog) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (GoogleFonts.catalogFailed) Text(s.catalogOffline, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            GoogleFonts.error?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
+            missing?.let { Text(s.fontMissingLetters(it), color = colors.error, style = MaterialTheme.typography.bodySmall) }
+
+            fun get(name: String) {
+                missing = null
+                GoogleFonts.download(context, name) { font ->
+                    if (font != null) {
+                        if (font in (if (title == s.quranFont) quranFonts() else fontsFor(needs))) pick(font) else missing = font.name
+                    }
+                }
+            }
+
+            val typed = query.trim()
+            if (typed.isNotEmpty() && shown.none { it.name.equals(typed, ignoreCase = true) } && typed.lowercase() !in have) {
+                GoogleFontRow(typed, s.typedFont, GoogleFonts.downloading == typed, false) { get(typed) }
+            }
+            shown.forEach { family ->
+                GoogleFontRow(
+                    family.name, family.category, GoogleFonts.downloading == family.name,
+                    family.name.lowercase() in have,
+                ) { get(family.name) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoogleFontRow(name: String, detail: String, busy: Boolean, installed: Boolean, download: () -> Unit) {
+    val s = LocalLoc.current.s
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(colors.surfaceContainer).padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(name, style = MaterialTheme.typography.titleSmall)
+            if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        }
+        when {
+            busy -> CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
+            installed -> Icon(Icons.Rounded.CheckCircle, s.installedFont, Modifier.padding(12.dp), tint = colors.primary)
+            else -> TextButton(download, enabled = GoogleFonts.downloading == null) { Text(s.downloadFont) }
         }
     }
 }
@@ -416,14 +496,14 @@ fun SettingsPage(city: City, rev: Int, padding: PaddingValues, openCities: () ->
     }
 
     fonts?.let { script ->
-        val list = if (script == Script.Quran) FONTS.filter { it.script == Script.Quran } else fontsFor(loc.lang)
+        val list = if (script == Script.Quran) quranFonts() else fontsFor(loc.lang)
         val selected = when {
             script == Script.Quran -> prefs.quranFont
             loc.lang == Lang.En -> prefs.latinFont
             else -> prefs.arabicFont
         }
         val sample = if (script == Script.Quran) "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ" else s.fontSample
-        FontSheet(if (script == Script.Quran) s.quranFont else s.appFont, list, read { selected }, sample, { fonts = null }) { font ->
+        FontSheet(if (script == Script.Quran) s.quranFont else s.appFont, list, read { selected }, sample, if (script == Script.Quran) Lang.Ar else loc.lang, { fonts = null }) { font ->
             save {
                 when {
                     script == Script.Quran -> prefs.quranFont = font.id

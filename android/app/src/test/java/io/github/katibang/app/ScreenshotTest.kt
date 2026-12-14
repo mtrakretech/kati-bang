@@ -2,6 +2,8 @@ package io.github.katibang.app
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onAllNodesWithText
@@ -65,6 +67,24 @@ class ScreenshotTest {
             assertTrue(tab, compose.onAllNodesWithText(tab).fetchSemanticsNodes().isNotEmpty())
         }
         assertTrue(compose.onAllNodesWithText("Today").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test fun tabLabelsFitInEveryLanguage() {
+        Prefs(compose.activity).onboarded = true
+        var look by androidx.compose.runtime.mutableStateOf(Look(Lang.En, false, "zain", "inter", "amiri_quran", 130))
+        compose.setContent { AppTheme(Theme.Dark, false, look) { App(0, {}, Page.Alarms) } }
+        for (lang in Lang.entries) {
+            for (font in fontsFor(lang).map { it.id }) {
+                look = if (lang == Lang.En) look.copy(lang = lang, latinFont = font) else look.copy(lang = lang, arabicFont = font)
+                compose.waitForIdle()
+                for (page in Page.entries) {
+                    val node = compose.onAllNodesWithText(page.label(lang.strings)).onLast().fetchSemanticsNode()
+                    val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                    node.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+                    assertTrue("${lang.code} $font ${page.name} overflows", layouts.isNotEmpty() && !layouts.first().hasVisualOverflow)
+                }
+            }
+        }
     }
 
     @Test fun quranTabListsTheSurahs() {

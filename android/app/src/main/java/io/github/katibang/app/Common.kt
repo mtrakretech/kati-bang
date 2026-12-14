@@ -1,5 +1,10 @@
 package io.github.katibang.app
 
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -65,9 +70,9 @@ enum class Page(val icon: ImageVector) {
     fun label(s: Strings) = when (this) {
         Today -> s.today
         Calendar -> s.calendar
-        Alarms -> s.alarms
+        Alarms -> s.tabAlarms
         Quran -> s.quran
-        Tools -> s.tools
+        Tools -> s.tabTools
         Settings -> s.settings
     }
 }
@@ -87,19 +92,33 @@ fun GlassTabBar(selected: Page, select: (Page) -> Unit, modifier: Modifier = Mod
         BoxWithConstraints(Modifier.padding(6.dp).height(56.dp)) {
             val item = maxWidth / Page.entries.size
             val x by animateDpAsState(item * selected.ordinal, spring(dampingRatio = 0.75f, stiffness = 380f), label = "tab")
-            Box(Modifier.offset(x = x).width(item).fillMaxHeight().background(colors.primary.copy(alpha = 0.18f), CircleShape))
+            // A rounded pill inside the bar, so it never reaches past the bar's edge.
+            Box(
+                Modifier.offset(x = x).width(item).fillMaxHeight().padding(horizontal = 2.dp, vertical = 2.dp)
+                    .background(colors.primary.copy(alpha = 0.18f), RoundedCornerShape(22.dp)),
+            )
             Row {
                 Page.entries.forEach { page ->
                     val tint = if (page == selected) colors.primary else colors.onSurfaceVariant
+                    val label = MaterialTheme.typography.labelSmall
                     Column(
-                        Modifier.width(item).fillMaxHeight().clip(CircleShape).clickable { select(page) },
+                        Modifier.width(item).fillMaxHeight().clip(RoundedCornerShape(22.dp)).clickable { select(page) }
+                            .padding(horizontal = 3.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        Icon(page.icon, null, tint = tint)
-                        Text(
-                            page.label(s), color = tint, style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
+                        Icon(page.icon, null, Modifier.size(22.dp), tint = tint)
+                        // Long words in any language or font shrink to fit instead of being cut.
+                        BasicText(
+                            page.label(s),
+                            style = label.copy(color = tint, textAlign = TextAlign.Center),
+                            maxLines = 1,
+                            softWrap = false,
+                            autoSize = TextAutoSize.StepBased(
+                                minFontSize = 6.sp,
+                                maxFontSize = if (label.fontSize.isSp) label.fontSize else 11.sp,
+                                stepSize = 0.25.sp,
+                            ),
                         )
                     }
                 }

@@ -9,8 +9,15 @@ import androidx.compose.ui.text.font.FontWeight
 /** Which text a font can draw. Kurdish needs letters (ڕ ڵ ێ ۆ ە) that many Arabic fonts lack. */
 enum class Script { Kurdish, Arabic, Latin, Quran }
 
-/** A bundled font. Every one is under the SIL Open Font License (see README). */
-class AppFont(val id: String, val name: String, val script: Script, val family: FontFamily?, val scale: Float = 1f)
+/** A bundled font (all under the SIL Open Font License, see README) or one downloaded from Google Fonts. */
+class AppFont(
+    val id: String,
+    val name: String,
+    val script: Script,
+    val family: FontFamily?,
+    val scale: Float = 1f,
+    val downloaded: Boolean = false,
+)
 
 @OptIn(ExperimentalTextApi::class)
 private fun variable(res: Int) = FontFamily(
@@ -47,16 +54,27 @@ val FONTS = listOf(
     AppFont("naskh_quran", "Noto Naskh Arabic", Script.Quran, variable(R.font.noto_naskh)),
 )
 
-fun font(id: String): AppFont? = FONTS.firstOrNull { it.id == id }
+fun font(id: String): AppFont? = FONTS.firstOrNull { it.id == id } ?: GoogleFonts.installed.firstOrNull { it.id == id }
 
-/** Fonts that can draw the interface in `lang`. */
+/** Whether a downloaded font can draw `lang`. Arabic-script fonts draw English letters too, usually. */
+private fun draws(font: AppFont, lang: Lang) = when (lang) {
+    Lang.En -> true
+    Lang.Ar -> font.script == Script.Kurdish || font.script == Script.Arabic
+    Lang.Ckb -> font.script == Script.Kurdish
+}
+
+/** Fonts that can draw the interface in `lang`: the bundled ones first, then downloaded ones. */
 fun fontsFor(lang: Lang): List<AppFont> = FONTS.filter {
     when (lang) {
         Lang.En -> it.script == Script.Latin
         Lang.Ar -> it.script == Script.Kurdish || it.script == Script.Arabic
         Lang.Ckb -> it.script == Script.Kurdish
     }
-}
+} + GoogleFonts.installed.filter { draws(it, lang) }
+
+/** Fonts for the Quran text: the bundled ones, then downloaded fonts that draw Arabic. */
+fun quranFonts(): List<AppFont> = FONTS.filter { it.script == Script.Quran } +
+    GoogleFonts.installed.filter { draws(it, Lang.Ar) }
 
 /** The interface font for this language, falling back if the chosen one cannot draw it. */
 fun uiFont(lang: Lang, arabic: String, latin: String): AppFont {
@@ -64,4 +82,4 @@ fun uiFont(lang: Lang, arabic: String, latin: String): AppFont {
     return wanted?.takeIf { it in fontsFor(lang) } ?: font(if (lang == Lang.En) "inter" else "zain")!!
 }
 
-fun quranFont(id: String): AppFont = font(id)?.takeIf { it.script == Script.Quran } ?: font("amiri_quran")!!
+fun quranFont(id: String): AppFont = quranFonts().firstOrNull { it.id == id } ?: font("amiri_quran")!!

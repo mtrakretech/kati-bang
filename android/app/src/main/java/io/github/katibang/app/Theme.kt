@@ -130,6 +130,7 @@ fun AppTheme(theme: Theme, dynamic: Boolean, look: Look? = null, content: @Compo
             }
         }
     }
+    GoogleFonts.load(context)
     val style = look ?: remember { Look.of(Prefs(context)) }
     val type = remember(style) { typography(uiFont(style.lang, style.arabicFont, style.latinFont), style.scale / 100f) }
     val loc = remember(style) { Loc(style.lang, style.eastern) }
