@@ -107,7 +107,7 @@ data class Look(
     }
 }
 
-val LocalQuranFont = staticCompositionLocalOf { FontFamily.Serif }
+val LocalQuranFont = staticCompositionLocalOf<FontFamily> { FontFamily.Serif }
 
 private val shapes = Shapes(
     small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(18.dp),
