@@ -91,7 +91,9 @@ jobs:
           script: ./scripts/android_smoke_test.sh dist/*.apk
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # A v* tag publishes that tag. A push to main publishes the version in
+    # Cargo.toml when it has no release yet, so a version bump on main is enough.
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
     needs: [linux, android, emulator]
     runs-on: ubuntu-24.04
     permissions:
@@ -102,6 +104,17 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "Kati Bang ${GITHUB_REF_NAME#v}" --notes-file RELEASE_NOTES.md
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "$tag is already released; nothing to publish."
+              exit 0
+            fi
+          fi
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "Kati Bang ${tag#v}" --notes-file RELEASE_NOTES.md
