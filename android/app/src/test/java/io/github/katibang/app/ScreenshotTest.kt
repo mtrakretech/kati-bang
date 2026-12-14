@@ -80,7 +80,7 @@ class ScreenshotTest {
         compose.mainClock.autoAdvance = false
         compose.setContent { AppTheme(Theme.Dark, false) { App(0, {}) } }
         compose.mainClock.advanceTimeBy(1500)
-        compose.onNodeWithText("Asr").performClick()
+        compose.onAllNodesWithText("Asr").onLast().performClick()
         repeat(120) { compose.mainClock.advanceTimeByFrame() }
         compose.onNodeWithText("Add alarm").assertExists()
         compose.onNodeWithText("Add alarm").performClick()
@@ -89,9 +89,9 @@ class ScreenshotTest {
     }
 
     @Test fun welcome() = shot("welcome", onboarded = false)
-    @Test fun sheet() = shot("sheet") { compose.onNodeWithText("Asr").performClick() }
+    @Test fun sheet() = shot("sheet") { compose.onAllNodesWithText("Asr").onLast().performClick() }
     @Test fun editor() = shot("editor") {
-        compose.onNodeWithText("Asr").performClick()
+        compose.onAllNodesWithText("Asr").onLast().performClick()
         compose.mainClock.advanceTimeBy(1500)
         compose.onNodeWithText("Add alarm").performClick()
     }
