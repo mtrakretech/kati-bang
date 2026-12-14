@@ -41,13 +41,18 @@ fun CitiesPage(selected: City, padding: PaddingValues, changed: () -> Unit, clos
     var query by rememberSaveable { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     val cities = remember { Repository.cities(context) }
+    val loc = LocalLoc.current
+    val s = loc.s
     val shown = remember(query, selected) {
         val q = query.trim().lowercase()
-        cities.filter { q.isEmpty() || q in it.id.lowercase() || q in it.kurdish || q in it.country.lowercase() }
+        cities.filter {
+            q.isEmpty() || q in it.id.lowercase() || q in it.kurdish || q in it.country.lowercase() ||
+                q in it.countryKurdish || q in (ARABIC_CITIES[it.id] ?: "") || q in (ARABIC_COUNTRIES[it.country] ?: "")
+        }
             .sortedByDescending { it.id == selected.id }
     }
     fun locate() {
-        message = "Finding your location…"
+        message = s.findingLocation
         Locator.apply(context) { city, error ->
             message = error
             if (city != null) {
@@ -57,35 +62,38 @@ fun CitiesPage(selected: City, padding: PaddingValues, changed: () -> Unit, clos
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
-        if (results.values.any { it }) locate() else message = "Location permission was not given. Pick a city below."
+        if (results.values.any { it }) locate() else message = s.locationDenied
     }
 
     LazyColumn(contentPadding = padding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(close) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-                Text("Choose your city", style = MaterialTheme.typography.headlineSmall)
+                IconButton(close) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, s.back) }
+                Text(s.chooseCity, style = MaterialTheme.typography.headlineSmall)
             }
         }
         item {
             Button({ if (Locator.allowed(context)) locate() else permission.launch(LOCATION_PERMISSIONS) }, Modifier.fillMaxWidth()) {
                 Icon(Icons.Rounded.MyLocation, null, Modifier.padding(end = 8.dp))
-                Text("Use my location")
+                Text(s.useMyLocation)
             }
             if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.primary)
         }
         item {
             OutlinedTextField(
                 query, { query = it }, Modifier.fillMaxWidth(),
-                label = { Text("Search city or country") }, singleLine = true,
+                label = { Text(s.searchCity) }, singleLine = true,
                 leadingIcon = { Icon(Icons.Rounded.Search, null) }, shape = MaterialTheme.shapes.large,
             )
         }
         items(shown, key = { it.country + it.id }) { city ->
             ListItem(
-                headlineContent = { Text(city.id, fontWeight = if (city.id == selected.id) FontWeight.Bold else null) },
-                supportingContent = { Text(city.country + if (city.calculated) " · calculated" else " · official timetable") },
-                trailingContent = { Text(city.kurdish, style = MaterialTheme.typography.titleLarge) },
+                headlineContent = { Text(loc.city(city), fontWeight = if (city.id == selected.id) FontWeight.Bold else null) },
+                supportingContent = { Text(loc.country(city) + " · " + if (city.calculated) s.calculated else s.officialTimetable) },
+                trailingContent = {
+                    // The other script, so a city can be found by either name.
+                    Text(if (loc.lang == Lang.En) city.kurdish else city.id, style = MaterialTheme.typography.titleMedium)
+                },
                 colors = ListItemDefaults.colors(
                     containerColor = if (city.id == selected.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
                 ),

@@ -64,8 +64,10 @@ private fun Compass(city: City) {
     val context = LocalContext.current
     val latitude = city.latitude
     val longitude = city.longitude
+    val loc = LocalLoc.current
+    val s = loc.s
     if (latitude == null || longitude == null) {
-        Text("Qibla needs coordinates, which this town does not have. Choose a nearby larger city.")
+        Text(s.noCoordinates)
         return
     }
     var heading by remember { mutableFloatStateOf(0f) }
@@ -114,13 +116,14 @@ private fun Compass(city: City) {
         }
         Text(
             when {
-                !available -> "No compass in this phone. Qibla is ${bearing.roundToInt()}° from north."
-                aligned -> "You are facing the Qibla"
-                else -> "Turn ${if (turn > 0) "right" else "left"} ${kotlin.math.abs(turn).roundToInt()}°"
+                !available -> s.noCompass(loc.num(bearing.roundToInt()))
+                aligned -> s.facingQibla
+                turn > 0 -> s.turnRight(loc.num(kotlin.math.abs(turn).roundToInt()))
+                else -> s.turnLeft(loc.num(kotlin.math.abs(turn).roundToInt()))
             },
             style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
         )
-        Text("Hold the phone flat, away from metal.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        Text(s.holdFlat, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
     }
 }
 
@@ -131,6 +134,7 @@ private fun Tasbih() {
     val haptic = LocalHapticFeedback.current
     var count by remember { mutableIntStateOf(prefs.tasbih) }
     var goal by remember { mutableIntStateOf(prefs.tasbihGoal) }
+    val loc = LocalLoc.current
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(contentAlignment = Alignment.Center) {
             CircularProgressIndicator(
@@ -141,11 +145,11 @@ private fun Tasbih() {
                 count++
                 prefs.tasbih = count
                 haptic.performHapticFeedback(if (count % goal == 0) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove)
-            }, Modifier.size(150.dp), shape = CircleShape) { Text("$count", style = MaterialTheme.typography.displayMedium) }
+            }, Modifier.size(150.dp), shape = CircleShape) { Text(loc.num(count), style = MaterialTheme.typography.displayMedium) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf(33, 99, 100).forEach { value -> FilterChip(goal == value, { goal = value; prefs.tasbihGoal = value }, { Text("$value") }) }
-            TextButton({ count = 0; prefs.tasbih = 0 }) { Text("Reset") }
+            listOf(33, 99, 100).forEach { value -> FilterChip(goal == value, { goal = value; prefs.tasbihGoal = value }, { Text(loc.num(value)) }) }
+            TextButton({ count = 0; prefs.tasbih = 0 }) { Text(loc.s.reset) }
         }
     }
 }
@@ -157,25 +161,27 @@ fun ToolsPage(city: City, rev: Int, padding: PaddingValues) {
     val today = LocalDate.now(city.zone)
     val week = remember(rev) { (6 downTo 0).map { today.minusDays(it.toLong()) }.map { it to prefs.prayed(it.toString()).size } }
     val colors = MaterialTheme.colorScheme
+    val loc = LocalLoc.current
+    val s = loc.s
     LazyColumn(contentPadding = padding, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { Text("Tools", style = MaterialTheme.typography.headlineMedium) }
+        item { Text(s.tools, style = MaterialTheme.typography.headlineMedium) }
         item {
-            Section("My prayers this week") {
+            Section(s.myPrayersWeek) {
                 Row(Modifier.fillMaxWidth()) {
                     week.forEach { (date, count) ->
                         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(progress = { count / 5f }, modifier = Modifier.size(38.dp), color = colors.tertiary)
-                                Text("$count", style = MaterialTheme.typography.labelLarge)
+                                Text(loc.num(count), style = MaterialTheme.typography.labelLarge)
                             }
-                            Text(date.dayOfWeek.name.take(2), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall)
+                            Text(loc.weekdayShort(date.dayOfWeek), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
-                Text("Tick each prayer on the Today page after its time.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                Text(s.tickHint, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
         }
-        item { Section("Qibla") { Compass(city) } }
-        item { Section("Tasbih") { Tasbih() } }
+        item { Section(s.qibla) { Compass(city) } }
+        item { Section(s.tasbih) { Tasbih() } }
     }
 }

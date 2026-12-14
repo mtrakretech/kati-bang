@@ -4,9 +4,11 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.github.takahirom.roborazzi.captureRoboImage
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -25,9 +27,10 @@ class ScreenshotTest {
 
     private val dir = System.getProperty("shots")
 
-    private fun shot(name: String, theme: Theme = Theme.Dark, onboarded: Boolean = true, start: Page = Page.Today, after: () -> Unit = {}) {
+    private fun shot(name: String, theme: Theme = Theme.Dark, onboarded: Boolean = true, start: Page = Page.Today, lang: Lang = Lang.En, after: () -> Unit = {}) {
         assumeTrue(dir != null)
         Prefs(compose.activity).onboarded = onboarded
+        Prefs(compose.activity).language = lang
         compose.mainClock.autoAdvance = false
         compose.setContent {
             AppTheme(theme, false) {
@@ -47,6 +50,31 @@ class ScreenshotTest {
     @Test fun alarms() = shot("alarms", start = Page.Alarms)
     @Test fun tools() = shot("tools", start = Page.Tools)
     @Test fun settings() = shot("settings", start = Page.Settings)
+    @Test fun quran() = shot("quran", start = Page.Quran)
+    @Test fun todayKurdish() = shot("today-ckb", lang = Lang.Ckb)
+    @Test fun settingsArabic() = shot("settings-ar", start = Page.Settings, lang = Lang.Ar)
+    @Test fun quranKurdish() = shot("quran-ckb", start = Page.Quran, lang = Lang.Ckb)
+
+    @Test fun choosingKurdishChangesEveryTab() {
+        Prefs(compose.activity).onboarded = true
+        Prefs(compose.activity).language = Lang.Ckb
+        compose.mainClock.autoAdvance = false
+        compose.setContent { AppTheme(Theme.Dark, false) { App(0, {}) } }
+        compose.mainClock.advanceTimeBy(1500)
+        for (tab in listOf("ئەمڕۆ", "ساڵنامە", "قورئان", "ڕێکخستن")) {
+            assertTrue(tab, compose.onAllNodesWithText(tab).fetchSemanticsNodes().isNotEmpty())
+        }
+        assertTrue(compose.onAllNodesWithText("Today").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test fun quranTabListsTheSurahs() {
+        Prefs(compose.activity).onboarded = true
+        compose.mainClock.autoAdvance = false
+        compose.setContent { AppTheme(Theme.Dark, false) { App(0, {}, Page.Quran) } }
+        compose.mainClock.advanceTimeBy(3000)
+        repeat(60) { compose.mainClock.advanceTimeByFrame() }
+        compose.onNodeWithText("Surahs").assertExists()
+    }
     @Test fun tappingATimeOpensItsSheet() {
         Prefs(compose.activity).onboarded = true
         compose.mainClock.autoAdvance = false

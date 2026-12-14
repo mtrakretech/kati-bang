@@ -21,16 +21,17 @@ object Ongoing {
             return
         }
         val city = Repository.selected(context)
+        val loc = loc(context)
         val now = Instant.now()
         val next = city.next(now) ?: return
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Next prayer (pinned)", NotificationManager.IMPORTANCE_LOW).apply {
+            NotificationChannel(CHANNEL, loc.s.channelPinned, NotificationManager.IMPORTANCE_LOW).apply {
                 setShowBadge(false)
             },
         )
         val times = city.day(now.atZone(city.zone).toLocalDate())?.let { day ->
             PRAYERS.filter { it.id != "sunrise" }.joinToString("   ") {
-                "${it.kurdish} ${day.times[it.id]?.let { t -> formatTime(t, prefs.twelveHour) }}"
+                "${loc.prayer(it)} ${day.times[it.id]?.let { t -> Loc.isolate(loc.time(t, prefs.twelveHour)) }}"
             }
         }.orEmpty()
         // Android 14 lets users swipe ongoing notifications away, so put it back.
@@ -40,7 +41,7 @@ object Ongoing {
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFFFA471.toInt())
-            .setContentTitle("${next.prayer.kurdish} · ${formatTime(next.time, prefs.twelveHour)} · ${city.kurdish}")
+            .setContentTitle("${loc.prayer(next.prayer)} · ${Loc.isolate(loc.time(next.time, prefs.twelveHour))} · ${loc.city(city)}")
             .setContentText(times)
             .setStyle(NotificationCompat.BigTextStyle().bigText(times))
             .setWhen(next.at.toEpochMilli())

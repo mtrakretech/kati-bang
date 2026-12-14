@@ -18,8 +18,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Explore
@@ -50,20 +54,31 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
-enum class Page(val label: String, val icon: ImageVector) {
-    Today("Today", Icons.Rounded.WbTwilight),
-    Calendar("Calendar", Icons.Rounded.CalendarMonth),
-    Alarms("Alarms", Icons.Rounded.Alarm),
-    Tools("Tools", Icons.Rounded.Explore),
-    Settings("Settings", Icons.Rounded.Settings),
+enum class Page(val icon: ImageVector) {
+    Today(Icons.Rounded.WbTwilight),
+    Calendar(Icons.Rounded.CalendarMonth),
+    Alarms(Icons.Rounded.Alarm),
+    Quran(Icons.AutoMirrored.Rounded.MenuBook),
+    Tools(Icons.Rounded.Explore),
+    Settings(Icons.Rounded.Settings);
+
+    fun label(s: Strings) = when (this) {
+        Today -> s.today
+        Calendar -> s.calendar
+        Alarms -> s.alarms
+        Quran -> s.quran
+        Tools -> s.tools
+        Settings -> s.settings
+    }
 }
 
 /** A floating translucent capsule with a sliding highlight, in the style of iOS tab bars. */
 @Composable
 fun GlassTabBar(selected: Page, select: (Page) -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
+    val s = LocalLoc.current.s
     Surface(
-        modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth(),
+        modifier.navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp).fillMaxWidth(),
         shape = CircleShape,
         color = colors.surfaceContainerHigh.copy(alpha = 0.93f),
         border = BorderStroke(1.dp, colors.onSurface.copy(alpha = 0.12f)),
@@ -82,7 +97,10 @@ fun GlassTabBar(selected: Page, select: (Page) -> Unit, modifier: Modifier = Mod
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Icon(page.icon, null, tint = tint)
-                        Text(page.label, color = tint, style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            page.label(s), color = tint, style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
+                        )
                     }
                 }
             }
@@ -104,12 +122,14 @@ fun Sheet(close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+fun Section(title: String, icon: ImageVector? = null, content: @Composable ColumnScope.() -> Unit) {
     Column {
-        Text(
-            title, Modifier.padding(start = 8.dp, bottom = 6.dp),
-            style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
-        )
+        Row(Modifier.padding(start = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) {
+                Icon(icon, null, Modifier.padding(end = 6.dp).size(18.dp), tint = MaterialTheme.colorScheme.primary)
+            }
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+        }
         Card(
             colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainer),
             shape = MaterialTheme.shapes.large,
@@ -147,4 +167,25 @@ fun clock(): Long {
         }
     }
     return now
+}
+
+/** A row that opens something, with a value or hint under its label. */
+@Composable
+fun LinkRow(label: String, value: String? = null, icon: ImageVector? = null, open: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable(onClick = open).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) Icon(icon, null, Modifier.padding(end = 12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            if (value != null) {
+                Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Icon(
+            Icons.AutoMirrored.Rounded.KeyboardArrowRight, null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }

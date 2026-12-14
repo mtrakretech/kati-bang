@@ -51,6 +51,7 @@ class RingActivity : ComponentActivity() {
         }
         setContent {
             AppTheme(Theme.Dark, false) {
+                val loc = LocalLoc.current
                 Column(
                     Modifier.fillMaxSize().background(sky(rule.prayer)).safeDrawingPadding().padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -61,11 +62,11 @@ class RingActivity : ComponentActivity() {
                     Button(
                         { send(Ring.SNOOZE) }, Modifier.fillMaxWidth().padding(top = 48.dp).height(72.dp),
                         colors = ButtonDefaults.buttonColors(Color.White.copy(alpha = 0.22f), Color.White),
-                    ) { Text("Snooze ${rule.snooze} min", style = MaterialTheme.typography.titleLarge) }
+                    ) { Text(loc.s.snoozeFor(loc.num(rule.snooze)), style = MaterialTheme.typography.titleLarge) }
                     Button(
                         { send(Ring.STOP) }, Modifier.fillMaxWidth().height(72.dp),
                         colors = ButtonDefaults.buttonColors(Color.White, Color(0xFF1A1240)),
-                    ) { Text("Stop", style = MaterialTheme.typography.titleLarge) }
+                    ) { Text(loc.s.stop, style = MaterialTheme.typography.titleLarge) }
                 }
             }
         }

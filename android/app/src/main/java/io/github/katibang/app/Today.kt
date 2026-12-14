@@ -43,21 +43,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.LocalDate
-import java.util.Locale
 
-fun countdown(millis: Long, seconds: Boolean): String {
-    val total = millis.coerceAtLeast(0) / 1000
-    return if (seconds) "%02d:%02d:%02d".format(Locale.US, total / 3600, total / 60 % 60, total % 60)
-    else "%d:%02d".format(Locale.US, (total + 59) / 3600, (total + 59) / 60 % 60)
-}
+enum class Occasion { Ramadan, EidFitr, EidAdha }
 
 /** Ramadan or the next festival, from the tabular Hijri date. */
-fun occasion(today: LocalDate): Pair<String, Int>? {
-    val targets = mapOf("رمضان" to 1 to "Ramadan", "شوال" to 1 to "Eid al-Fitr", "ذو الحجة" to 10 to "Eid al-Adha")
+fun occasion(today: LocalDate): Pair<Occasion, Int>? {
+    val targets = mapOf(9 to 1 to Occasion.Ramadan, 10 to 1 to Occasion.EidFitr, 12 to 10 to Occasion.EidAdha)
     for (days in 0..355) {
-        val hijri = Calc.hijri(today.plusDays(days.toLong()))
-        val day = hijri.substringBefore('ی').toInt()
-        val month = hijri.substringAfter(' ').substringBeforeLast(' ')
+        val (day, month, _) = Hijri.parse(Calc.hijri(today.plusDays(days.toLong()))) ?: continue
         targets[month to day]?.let { return it to days }
     }
     return null
@@ -76,22 +69,24 @@ fun TodayPage(city: City, rev: Int, padding: PaddingValues, openPrayer: (Prayer)
     val next = city.next(instant)
     val previous = city.previous(instant)
     val colors = MaterialTheme.colorScheme
+    val loc = LocalLoc.current
+    val s = loc.s
 
     LazyColumn(contentPadding = padding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("کاتەکانی بانگ", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+                    Text(s.appTitle, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
                     AssistChip(
-                        openCities, { Text(city.kurdish, style = MaterialTheme.typography.titleMedium) },
-                        leadingIcon = { Icon(Icons.Rounded.LocationOn, "Change city", Modifier.size(18.dp)) },
+                        openCities, { Text(loc.city(city), style = MaterialTheme.typography.titleMedium) },
+                        leadingIcon = { Icon(Icons.Rounded.LocationOn, s.changeCity, Modifier.size(18.dp)) },
                     )
                 }
                 if (day != null) {
                     // Separate texts keep each date's own right-to-left order.
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val style = MaterialTheme.typography.bodyMedium.rtl
-                        listOf(day.hijri, "${today.dayOfMonth} ${KURDISH_MONTHS[today.monthValue - 1]}", day.weekday)
+                        val style = MaterialTheme.typography.bodyMedium
+                        listOf(loc.weekday(today.dayOfWeek), loc.date(today), loc.hijri(day.hijri))
                             .forEachIndexed { index, text ->
                                 if (index > 0) Text("·", color = colors.onSurfaceVariant)
                                 Text(text, style = style, color = colors.onSurfaceVariant)
@@ -108,16 +103,16 @@ fun TodayPage(city: City, rev: Int, padding: PaddingValues, openPrayer: (Prayer)
                     .padding(24.dp),
             ) {
                 if (next == null) {
-                    Text("No timetable for today", color = Color.White)
+                    Text(s.noTimetable, color = Color.White)
                 } else {
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Time until next prayer", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelLarge)
-                        Text(next.prayer.kurdish, style = MaterialTheme.typography.headlineLarge, color = Color.White)
+                        Text(s.timeUntilNext, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelLarge)
+                        Text(loc.prayer(next.prayer), style = MaterialTheme.typography.headlineLarge, color = Color.White)
                         Text(
-                            countdown(next.at.toEpochMilli() - now, prefs.seconds),
+                            loc.countdown(next.at.toEpochMilli() - now, prefs.seconds),
                             style = MaterialTheme.typography.displayLarge.tabular, color = Color.White,
                         )
-                        Text("${next.prayer.english} · ${formatTime(next.time, prefs.twelveHour)}", color = Color.White.copy(alpha = 0.9f))
+                        Text(loc.time(next.time, prefs.twelveHour), style = MaterialTheme.typography.titleMedium, color = Color.White.copy(alpha = 0.9f))
                         if (previous != null) {
                             val total = (next.at.toEpochMilli() - previous.at.toEpochMilli()).coerceAtLeast(1)
                             val done = (now - previous.at.toEpochMilli()).toFloat() / total
@@ -156,14 +151,16 @@ fun TodayPage(city: City, rev: Int, padding: PaddingValues, openPrayer: (Prayer)
                             }, enabled = passed) {
                                 Icon(
                                     if (done) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                    "Mark ${prayer.english} as prayed",
+                                    s.markPrayed(loc.prayer(prayer)),
                                     tint = if (done) colors.tertiary else colors.outline.copy(alpha = if (passed) 1f else 0.4f),
                                 )
                             }
                         }
                         Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                            Text(prayer.kurdish, style = MaterialTheme.typography.titleLarge)
-                            Text(prayer.english, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                            Text(loc.prayer(prayer), style = MaterialTheme.typography.titleLarge)
+                            if (loc.lang == Lang.En) {
+                                Text(prayer.arabic, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                            }
                         }
                         Icon(
                             when {
@@ -171,10 +168,10 @@ fun TodayPage(city: City, rev: Int, padding: PaddingValues, openPrayer: (Prayer)
                                 own.isNotEmpty() -> Icons.Rounded.NotificationsActive
                                 else -> Icons.Rounded.NotificationsOff
                             },
-                            "${own.size} alerts", Modifier.size(18.dp), tint = if (own.isEmpty()) colors.outline else colors.primary,
+                            s.alertsCount(loc.num(own.size)), Modifier.size(18.dp), tint = if (own.isEmpty()) colors.outline else colors.primary,
                         )
                         Text(
-                            formatTime(time, prefs.twelveHour), Modifier.padding(start = 12.dp),
+                            loc.time(time, prefs.twelveHour), Modifier.padding(start = 12.dp),
                             style = MaterialTheme.typography.headlineSmall.tabular,
                             color = if (passed) colors.onSurfaceVariant.copy(alpha = 0.65f) else colors.onSurface,
                         )
@@ -185,15 +182,22 @@ fun TodayPage(city: City, rev: Int, padding: PaddingValues, openPrayer: (Prayer)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     val upcoming = remember(today) { occasion(today) }
                     Text(
-                        upcoming?.let { (name, days) -> if (days == 0) "Today: $name" else "$name in $days days" }.orEmpty(),
+                        upcoming?.let { (what, days) ->
+                            val name = when (what) {
+                                Occasion.Ramadan -> s.ramadan
+                                Occasion.EidFitr -> s.eidFitr
+                                Occasion.EidAdha -> s.eidAdha
+                            }
+                            if (days == 0) s.occasionToday(name) else s.occasionIn(name, loc.num(days))
+                        }.orEmpty(),
                         Modifier.weight(1f).padding(start = 8.dp), color = colors.onSurfaceVariant,
                     )
                     IconButton({
-                        val text = "${city.kurdish} · $today\n" + PRAYERS.joinToString("\n") {
-                            "${it.kurdish}  ${day.times[it.id]?.let { t -> formatTime(t, prefs.twelveHour) }}"
+                        val text = "${loc.city(city)} · ${loc.date(today)}\n" + PRAYERS.joinToString("\n") {
+                            "${loc.prayer(it)}  ${day.times[it.id]?.let { t -> loc.time(t, prefs.twelveHour) }}"
                         }
-                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Share times"))
-                    }) { Icon(Icons.Rounded.Share, "Share today's times") }
+                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), s.shareTimes))
+                    }) { Icon(Icons.Rounded.Share, s.shareToday) }
                 }
             }
         }

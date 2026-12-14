@@ -23,9 +23,10 @@ object Locator {
      */
     @SuppressLint("MissingPermission")
     fun find(context: Context, done: (Location?, String) -> Unit) {
-        if (!allowed(context)) return done(null, "Location permission is needed.")
+        val s = loc(context).s
+        if (!allowed(context)) return done(null, s.needLocationPermission)
         val manager = context.getSystemService(LocationManager::class.java)
-        if (!LocationManagerCompat.isLocationEnabled(manager)) return done(null, "Turn on location in your phone, then try again.")
+        if (!LocationManagerCompat.isLocationEnabled(manager)) return done(null, s.turnOnLocation)
         val providers = manager.getProviders(true).filter { it != LocationManager.PASSIVE_PROVIDER }
         val last = manager.getProviders(true)
             .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
@@ -40,7 +41,7 @@ object Locator {
             cancel.cancel()
             handler.removeCallbacksAndMessages(null)
             val found = location ?: last
-            done(found, if (found == null) "Could not find your location. Try near a window." else "")
+            done(found, if (found == null) s.locationNotFound else "")
         }
         // GPS indoors can take very long.
         handler.postDelayed({ finish(null) }, 15_000)

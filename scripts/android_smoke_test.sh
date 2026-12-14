@@ -82,10 +82,12 @@ tap Calendar
 expect "Tap for all times"
 tap Alarms
 expect "All alerts"
+tap Quran
+expect "Surahs"
 tap Tools
 expect "Qibla"
 tap Settings
-expect "Permissions"
+scroll_to "Language"
 
 # A full alarm from the editor rings in a foreground service and can be stopped.
 tap Today

@@ -9,15 +9,15 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 
-data class Prayer(val id: String, val kurdish: String, val english: String)
+data class Prayer(val id: String, val kurdish: String, val english: String, val arabic: String)
 
 val PRAYERS = listOf(
-    Prayer("fajr", "بەیانی", "Fajr"),
-    Prayer("sunrise", "خۆرهەڵاتن", "Sunrise"),
-    Prayer("dhuhr", "نیوەڕۆ", "Dhuhr"),
-    Prayer("asr", "عەسر", "Asr"),
-    Prayer("maghrib", "مەغریب", "Maghrib"),
-    Prayer("isha", "عیشاء", "Isha"),
+    Prayer("fajr", "بەیانی", "Fajr", "الفجر"),
+    Prayer("sunrise", "خۆرهەڵاتن", "Sunrise", "الشروق"),
+    Prayer("dhuhr", "نیوەڕۆ", "Dhuhr", "الظهر"),
+    Prayer("asr", "عەسر", "Asr", "العصر"),
+    Prayer("maghrib", "مەغریب", "Maghrib", "المغرب"),
+    Prayer("isha", "عیشاء", "Isha", "العشاء"),
 )
 
 val KURDISH_MONTHS = listOf(
@@ -36,6 +36,7 @@ class City(
     val id: String,
     val kurdish: String,
     val country: String,
+    val countryKurdish: String,
     val latitude: Double?,
     val longitude: Double?,
     val zone: ZoneId,
@@ -135,7 +136,7 @@ fun parseCities(published: String, world: String): List<City> {
         val c = cities.getJSONObject(i)
         val id = c.getString("id")
         val at = COORDINATES[id]
-        list += City(id, c.getString("name_ckb"), "Iraq", at?.first, at?.second, iraq).apply {
+        list += City(id, c.getString("name_ckb"), "Iraq", "عێراق", at?.first, at?.second, iraq).apply {
             add(c.getJSONArray("months"))
         }
     }
@@ -146,7 +147,7 @@ fun parseCities(published: String, world: String): List<City> {
         for (j in 0 until places.length()) {
             val p = places.getJSONObject(j)
             list += City(
-                p.getString("id"), p.getString("name_ckb"), country.getString("country"),
+                p.getString("id"), p.getString("name_ckb"), country.getString("country"), country.getString("country_ckb"),
                 p.getDouble("lat"), p.getDouble("lon"), ZoneId.of(p.getString("tz")),
                 country.getString("method"), country.optString("asr") == "hanafi",
             )

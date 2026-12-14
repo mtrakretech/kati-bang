@@ -32,29 +32,31 @@ fun PrayerSheet(prayer: Prayer, city: City, rev: Int, close: () -> Unit, edit: (
     val prefs = remember { Prefs(context) }
     val rules = remember(rev) { prefs.rules.filter { it.prayer == prayer.id }.sortedBy { it.offset } }
     val time = city.day(LocalDate.now(city.zone))?.times?.get(prayer.id)
+    val loc = LocalLoc.current
+    val s = loc.s
     Sheet(close) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("${prayer.kurdish} · ${prayer.english}", style = MaterialTheme.typography.headlineSmall)
-            if (time != null) Text(formatTime(time, prefs.twelveHour), style = MaterialTheme.typography.displayMedium.tabular)
+            Text(loc.prayer(prayer), style = MaterialTheme.typography.headlineSmall)
+            if (time != null) Text(loc.time(time, prefs.twelveHour), style = MaterialTheme.typography.displayMedium.tabular)
             rules.forEach { rule ->
                 Card(onClick = { edit(rule) }, colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainerHigh)) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(rule.timing, style = MaterialTheme.typography.titleMedium)
-                            Text(rule.style.label, style = MaterialTheme.typography.bodySmall)
+                            Text(loc.timing(rule), style = MaterialTheme.typography.titleMedium)
+                            Text(loc.style(rule.style), style = MaterialTheme.typography.bodySmall)
                         }
                         Switch(rule.enabled, { prefs.save(rule.copy(enabled = it)); changed() })
                     }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton({ edit(Rule(prayer = prayer.id, offset = -5)) }, Modifier.weight(1f)) { Text("Before") }
-                FilledTonalButton({ edit(Rule(prayer = prayer.id, offset = 5)) }, Modifier.weight(1f)) { Text("After") }
+                FilledTonalButton({ edit(Rule(prayer = prayer.id, offset = -5)) }, Modifier.weight(1f)) { Text(s.before) }
+                FilledTonalButton({ edit(Rule(prayer = prayer.id, offset = 5)) }, Modifier.weight(1f)) { Text(s.after) }
             }
-            Button({ edit(Rule(prayer = prayer.id, style = Style.Alarm, sounds = listOf("dawn"))) }, Modifier.fillMaxWidth()) { Text("Add alarm") }
+            Button({ edit(Rule(prayer = prayer.id, style = Style.Alarm, sounds = listOf("dawn"))) }, Modifier.fillMaxWidth()) { Text(s.addAlarm) }
         }
     }
 }

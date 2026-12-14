@@ -50,10 +50,12 @@ fun Onboarding(city: City, rev: Int, changed: () -> Unit, pickCity: () -> Unit, 
     var step by rememberSaveable { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
     BackHandler(step > 0) { step-- }
+    val loc = LocalLoc.current
+    val s = loc.s
     fun locate() {
-        message = "Finding your location…"
+        message = s.findingLocation
         Locator.apply(context) { found, error ->
-            message = if (found != null) "Found: ${found.id}" else error
+            message = if (found != null) s.found(loc.city(found)) else error
             if (found != null) {
                 Prefs(context).autoLocation = true
                 changed()
@@ -61,7 +63,7 @@ fun Onboarding(city: City, rev: Int, changed: () -> Unit, pickCity: () -> Unit, 
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
-        if (results.values.any { it }) locate() else message = "No problem, choose your city by hand."
+        if (results.values.any { it }) locate() else message = s.chooseByHand
     }
 
     Surface(Modifier.fillMaxSize()) {
@@ -76,37 +78,39 @@ fun Onboarding(city: City, rev: Int, changed: () -> Unit, pickCity: () -> Unit, 
                         0 -> {
                             Image(painterResource(R.drawable.logo), null, Modifier.size(144.dp))
                             Text("کاتەکانی بانگ", style = MaterialTheme.typography.displaySmall)
-                            Text("Welcome to Kati Bang", style = MaterialTheme.typography.titleLarge)
-                            Text(
-                                "Prayer times for Kurdistan, Iraq and the world, with alarms you design yourself.",
-                                textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Text(s.welcome, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                            Text(s.welcomeBody, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(s.chooseLanguage, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall)
+                            LanguagePicker {
+                                Prefs(context).language = it
+                                changed()
+                            }
                         }
                         1 -> {
-                            Text("Where are you?", style = MaterialTheme.typography.headlineMedium)
+                            Text(s.whereAreYou, style = MaterialTheme.typography.headlineMedium)
                             Box(
                                 Modifier.fillMaxWidth().background(sky("fajr"), MaterialTheme.shapes.extraLarge).padding(32.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(city.kurdish, style = MaterialTheme.typography.displayMedium, color = Color.White)
-                                    Text("${city.id}, ${city.country}", color = Color.White)
+                                    Text(loc.city(city), style = MaterialTheme.typography.displayMedium, color = Color.White)
+                                    Text(loc.country(city), color = Color.White)
                                 }
                             }
                             Button({ if (Locator.allowed(context)) locate() else permission.launch(LOCATION_PERMISSIONS) }, Modifier.fillMaxWidth()) {
-                                Text("Use my location")
+                                Text(s.useMyLocation)
                             }
-                            FilledTonalButton(pickCity, Modifier.fillMaxWidth()) { Text("Choose from the list") }
+                            FilledTonalButton(pickCity, Modifier.fillMaxWidth()) { Text(s.chooseFromList) }
                             Text(message, color = MaterialTheme.colorScheme.primary)
                         }
                         else -> {
-                            Text("Make alarms reliable", style = MaterialTheme.typography.headlineMedium)
+                            Text(s.makeReliable, style = MaterialTheme.typography.headlineMedium)
                             Text(
-                                "Allow these so your alarms ring on time. You can change them later in Settings.",
+                                s.makeReliableBody,
                                 textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Card(colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainer)) {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) { Permissions(rev, changed) }
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) { Permissions(rev, changed, all = true) }
                             }
                         }
                     }
@@ -122,9 +126,9 @@ fun Onboarding(city: City, rev: Int, changed: () -> Unit, pickCity: () -> Unit, 
                 }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (step > 0) TextButton({ step-- }) { Text("Back") }
+                if (step > 0) TextButton({ step-- }) { Text(s.back) }
                 Box(Modifier.weight(1f))
-                Button({ if (step < 2) step++ else done() }) { Text(if (step < 2) "Next" else "Start") }
+                Button({ if (step < 2) step++ else done() }) { Text(if (step < 2) s.next else s.start) }
             }
         }
     }

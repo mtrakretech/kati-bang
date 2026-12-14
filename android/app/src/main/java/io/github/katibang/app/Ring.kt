@@ -32,9 +32,7 @@ val BUILT_IN_SOUNDS = linkedMapOf(
     "marimba" to R.raw.marimba, "pulse" to R.raw.pulse, "call" to R.raw.call,
 )
 
-fun soundName(context: Context, sound: String) =
-    if (sound in BUILT_IN_SOUNDS) sound.replaceFirstChar { it.uppercase() }
-    else Prefs(context).customSounds[sound] ?: "My sound"
+fun soundName(context: Context, sound: String) = loc(context).sound(context, sound)
 
 fun soundUri(context: Context, sound: String): Uri = BUILT_IN_SOUNDS[sound]
     ?.let { Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/$it") }
@@ -48,8 +46,9 @@ object Ring {
 
     private fun channels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
+        val s = loc(context).s
         // Sound and vibration come from the service, so each rule can choose its own.
-        for ((id, name) in listOf(ALERTS to "Prayer notifications", RINGING to "Prayer alarms")) {
+        for ((id, name) in listOf(ALERTS to s.channelAlerts, RINGING to s.channelAlarms)) {
             val channel = NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH)
             channel.setSound(null, null)
             channel.enableVibration(false)
@@ -62,6 +61,7 @@ object Ring {
 
     fun notification(context: Context, rule: Rule, title: String, body: String, ringing: Boolean): Notification {
         channels(context)
+        val loc = loc(context)
         val alarm = rule.style == Style.Alarm
         val builder = NotificationCompat.Builder(context, if (alarm) RINGING else ALERTS)
             .setSmallIcon(R.drawable.ic_notification)
@@ -73,14 +73,18 @@ object Ring {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(launchIntent(context))
             .setAutoCancel(!ringing)
+        if (!ringing) {
+            // Once the prayer has passed the notice is old news, so it removes itself.
+            Prefs(context).clearAfter.takeIf { it > 0 }?.let { builder.setTimeoutAfter(it * 60_000L) }
+        }
         if (ringing) {
             fun action(name: String, code: Int) = PendingIntent.getService(
                 context, code, intent(context, rule, title, body).setAction(name),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             builder.setOngoing(true)
-                .addAction(0, "Snooze ${rule.snooze} min", action(SNOOZE, 1))
-                .addAction(0, "Stop", action(STOP, 2))
+                .addAction(0, loc.s.snoozeFor(loc.num(rule.snooze)), action(SNOOZE, 1))
+                .addAction(0, loc.s.stop, action(STOP, 2))
                 .setDeleteIntent(action(STOP, 3))
         }
         if (alarm && ringing) {

@@ -6,6 +6,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,13 +49,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val prefs = remember { Prefs(this) }
             val theme = rev.let { prefs.theme }
-            AppTheme(theme, rev.let { prefs.dynamicColor }) { App(rev, ::changed) }
+            AppTheme(theme, rev.let { prefs.dynamicColor }, rev.let { Look.of(prefs) }) { App(rev, ::changed) }
         }
     }
 
     override fun onResume() {
         super.onResume()
         changed()
+        Updater.checkIfDue(this)
         val prefs = Prefs(this)
         if (prefs.onboarded && prefs.autoLocation && Locator.allowed(this)) {
             val before = prefs.city
@@ -94,11 +99,23 @@ fun App(rev: Int, changed: () -> Unit, start: Page = Page.Today) {
                         Page.Today -> TodayPage(city, rev, padding, { prayer = it }, { cities = true }, changed)
                         Page.Calendar -> CalendarPage(city, rev, padding)
                         Page.Alarms -> AlarmsPage(rev, padding, { editing = it }, changed)
+                        Page.Quran -> QuranPage(padding)
                         Page.Tools -> ToolsPage(city, rev, padding)
                         Page.Settings -> SettingsPage(city, rev, padding, { cities = true }, changed)
                     }
                 }
-                GlassTabBar(page, { page = it }, Modifier.align(Alignment.BottomCenter))
+                Column(Modifier.align(Alignment.BottomCenter)) {
+                    // A new release found by the automatic check shows above the tabs on the Today page.
+                    if (page == Page.Today && (Updater.phase == Updater.Phase.Available || Updater.phase == Updater.Phase.Downloading || Updater.phase == Updater.Phase.Ready)) {
+                        Surface(
+                            Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
+                            shape = MaterialTheme.shapes.extraLarge,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            tonalElevation = 4.dp,
+                        ) { Column(Modifier.padding(16.dp)) { UpdatePanel(context, compact = true) } }
+                    }
+                    GlassTabBar(page, { page = it })
+                }
             }
         }
     }

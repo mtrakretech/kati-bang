@@ -11,11 +11,15 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
@@ -61,31 +65,49 @@ fun sky(prayer: String?): Brush = Brush.linearGradient(
     },
 )
 
-val zain = FontFamily(Font(R.font.zain_regular), Font(R.font.zain_bold, FontWeight.Bold))
-
 /** Sorani text with numbers has to be told it reads right to left. */
 val TextStyle.rtl get() = copy(textDirection = TextDirection.Rtl)
 
 /** Digits of equal width, so countdowns do not jitter. */
 val TextStyle.tabular get() = copy(fontFeatureSettings = "tnum")
 
-private val type = Typography().run {
-    // Zain runs small, so every style is nudged up a step.
-    fun TextStyle.zain(bold: Boolean = false) = copy(
-        fontFamily = io.github.katibang.app.zain,
-        fontSize = fontSize * 1.08f,
+private fun typography(font: AppFont, scale: Float) = Typography().run {
+    // Each font runs a little bigger or smaller, so sizes are evened out, then scaled.
+    val factor = font.scale * scale
+    fun TextStyle.set(bold: Boolean = false) = copy(
+        fontFamily = font.family ?: fontFamily,
+        fontSize = fontSize * factor,
+        lineHeight = lineHeight * factor,
         fontWeight = if (bold) FontWeight.Bold else fontWeight,
         letterSpacing = TextStyle.Default.letterSpacing,
     )
     Typography(
-        displayLarge = displayLarge.zain(true), displayMedium = displayMedium.zain(true),
-        displaySmall = displaySmall.zain(true), headlineLarge = headlineLarge.zain(true),
-        headlineMedium = headlineMedium.zain(true), headlineSmall = headlineSmall.zain(true),
-        titleLarge = titleLarge.zain(true), titleMedium = titleMedium.zain(true), titleSmall = titleSmall.zain(true),
-        bodyLarge = bodyLarge.zain(), bodyMedium = bodyMedium.zain(), bodySmall = bodySmall.zain(),
-        labelLarge = labelLarge.zain(true), labelMedium = labelMedium.zain(), labelSmall = labelSmall.zain(),
+        displayLarge = displayLarge.set(true), displayMedium = displayMedium.set(true),
+        displaySmall = displaySmall.set(true), headlineLarge = headlineLarge.set(true),
+        headlineMedium = headlineMedium.set(true), headlineSmall = headlineSmall.set(true),
+        titleLarge = titleLarge.set(true), titleMedium = titleMedium.set(true), titleSmall = titleSmall.set(true),
+        bodyLarge = bodyLarge.set(), bodyMedium = bodyMedium.set(), bodySmall = bodySmall.set(),
+        labelLarge = labelLarge.set(true), labelMedium = labelMedium.set(), labelSmall = labelSmall.set(),
     )
 }
+
+/** Everything about how text looks: language, digits, fonts and size. */
+data class Look(
+    val lang: Lang,
+    val eastern: Boolean,
+    val arabicFont: String,
+    val latinFont: String,
+    val quranFont: String,
+    val scale: Int,
+) {
+    companion object {
+        fun of(prefs: Prefs) = Look(
+            prefs.language, prefs.easternDigits, prefs.arabicFont, prefs.latinFont, prefs.quranFont, prefs.textScale,
+        )
+    }
+}
+
+val LocalQuranFont = staticCompositionLocalOf { FontFamily.Serif }
 
 private val shapes = Shapes(
     small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(18.dp),
@@ -93,7 +115,7 @@ private val shapes = Shapes(
 )
 
 @Composable
-fun AppTheme(theme: Theme, dynamic: Boolean, content: @Composable () -> Unit) {
+fun AppTheme(theme: Theme, dynamic: Boolean, look: Look? = null, content: @Composable () -> Unit) {
     val isDark = theme == Theme.Dark || (theme == Theme.System && isSystemInDarkTheme())
     val context = LocalContext.current
     val colors = if (dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -108,5 +130,14 @@ fun AppTheme(theme: Theme, dynamic: Boolean, content: @Composable () -> Unit) {
             }
         }
     }
-    MaterialTheme(colorScheme = colors, typography = type, shapes = shapes, content = content)
+    val style = look ?: remember { Look.of(Prefs(context)) }
+    val type = remember(style) { typography(uiFont(style.lang, style.arabicFont, style.latinFont), style.scale / 100f) }
+    val loc = remember(style) { Loc(style.lang, style.eastern) }
+    CompositionLocalProvider(
+        LocalLoc provides loc,
+        LocalLayoutDirection provides if (style.lang.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+        LocalQuranFont provides (quranFont(style.quranFont).family ?: FontFamily.Serif),
+    ) {
+        MaterialTheme(colorScheme = colors, typography = type, shapes = shapes, content = content)
+    }
 }

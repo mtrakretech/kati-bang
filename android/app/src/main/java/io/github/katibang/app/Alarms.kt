@@ -12,11 +12,22 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import java.time.Instant
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
-fun formatTime(time: java.time.LocalTime, twelve: Boolean): String =
-    time.format(DateTimeFormatter.ofPattern(if (twelve) "h:mm a" else "HH:mm", Locale.US))
+/** Title and text of a prayer alert, all in the chosen language. */
+fun message(context: Context, event: Event, offset: Int, city: City): Pair<String, String> {
+    val loc = loc(context)
+    val s = loc.s
+    val name = loc.prayer(event.prayer)
+    val place = loc.city(city)
+    // The time keeps its own direction, so "12:10 PM" never turns into "PM 12:10" in Kurdish or Arabic.
+    val title = "$name · ${Loc.isolate(loc.time(event.time, Prefs(context).twelveHour))}"
+    val body = when {
+        offset == 0 -> s.timeFor(name, place)
+        offset < 0 -> s.prayerIn(name, loc.num(-offset), place)
+        else -> s.prayerAgo(name, loc.num(offset), place)
+    }
+    return title to body
+}
 
 fun launchIntent(context: Context): PendingIntent = PendingIntent.getActivity(
     context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
@@ -90,13 +101,7 @@ object Alarms {
             // Several rules may share a minute: a full alarm wins, then the loudest.
             val rule = due.rules.maxWithOrNull(compareBy<Rule> { it.style == Style.Alarm }.thenBy { it.volume })
             if (rule != null) {
-                val prayer = due.event.prayer
-                val title = "${prayer.kurdish} · ${formatTime(due.event.time, prefs.twelveHour)}"
-                val body = when {
-                    rule.offset == 0 -> "It is time for ${prayer.english} in ${city.id}."
-                    rule.offset < 0 -> "${prayer.english} in ${-rule.offset} minutes in ${city.id}."
-                    else -> "${prayer.english} was ${rule.offset} minutes ago in ${city.id}."
-                }
+                val (title, body) = message(context, due.event, rule.offset, city)
                 Ring.start(context, rule, title, body)
             }
         }

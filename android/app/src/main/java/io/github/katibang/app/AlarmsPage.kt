@@ -59,14 +59,15 @@ import androidx.compose.ui.unit.dp
 import java.time.DayOfWeek
 import java.util.UUID
 
-private fun summary(context: android.content.Context, rule: Rule): String {
+private fun summary(context: android.content.Context, loc: Loc, rule: Rule): String {
+    val s = loc.s
     val sounds = when (rule.sounds.size) {
-        0 -> "Silent"
-        1 -> soundName(context, rule.sounds[0])
-        else -> "${rule.sounds.size} sounds · ${rule.order.label.lowercase()}"
+        0 -> s.silent
+        1 -> loc.sound(context, rule.sounds[0])
+        else -> s.nSounds(loc.num(rule.sounds.size), loc.order(rule.order))
     }
-    val days = if (rule.days.size == 7) "Every day" else rule.days.sorted().joinToString(" ") { it.name.take(3).lowercase().replaceFirstChar(Char::uppercase) }
-    return "${rule.style.label} · $sounds · $days"
+    val days = if (rule.days.size == 7) s.everyDay else rule.days.sorted().joinToString(" ") { loc.weekdayShort(it) }
+    return "${loc.style(rule.style)} · $sounds · $days"
 }
 
 @Composable
@@ -76,17 +77,19 @@ fun AlarmsPage(rev: Int, padding: PaddingValues, edit: (Rule) -> Unit, changed: 
     val rules = remember(rev) { prefs.rules }
     val enabled = remember(rev) { prefs.notifications }
     val colors = MaterialTheme.colorScheme
+    val loc = LocalLoc.current
+    val s = loc.s
     LazyColumn(contentPadding = padding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Column {
-                Text("Alarms", style = MaterialTheme.typography.headlineMedium)
-                Text("Add as many as you like, before, at or after each prayer.", color = colors.onSurfaceVariant)
+                Text(s.alarms, style = MaterialTheme.typography.headlineMedium)
+                Text(s.alarmsHint, color = colors.onSurfaceVariant)
             }
         }
         item {
             Card(shape = MaterialTheme.shapes.large, colors = CardDefaults.cardColors(colors.surfaceContainer)) {
                 Column(Modifier.padding(16.dp)) {
-                    Toggle("All alerts", enabled, "Turn every alarm and notification on or off") {
+                    Toggle(s.allAlerts, enabled, s.allAlertsHint) {
                         prefs.notifications = it
                         changed()
                     }
@@ -98,9 +101,8 @@ fun AlarmsPage(rev: Int, padding: PaddingValues, edit: (Rule) -> Unit, changed: 
                 Card(shape = MaterialTheme.shapes.large, colors = CardDefaults.cardColors(colors.surfaceContainer)) {
                     Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("${prayer.kurdish}  ", style = MaterialTheme.typography.titleLarge)
-                            Text(prayer.english, Modifier.weight(1f), color = colors.onSurfaceVariant)
-                            IconButton({ edit(Rule(prayer = prayer.id)) }) { Icon(Icons.Rounded.Add, "Add alert for ${prayer.english}", tint = colors.primary) }
+                            Text(loc.prayer(prayer), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                            IconButton({ edit(Rule(prayer = prayer.id)) }) { Icon(Icons.Rounded.Add, s.addAlertFor(loc.prayer(prayer)), tint = colors.primary) }
                         }
                         rules.filter { it.prayer == prayer.id }.sortedBy { it.offset }.forEach { rule ->
                             Card(
@@ -111,13 +113,13 @@ fun AlarmsPage(rev: Int, padding: PaddingValues, edit: (Rule) -> Unit, changed: 
                                 Row(Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Icon(if (rule.style == Style.Alarm) Icons.Rounded.Alarm else Icons.Rounded.NotificationsActive, null, tint = colors.primary)
                                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                                        Text(rule.timing, style = MaterialTheme.typography.titleMedium)
-                                        Text(summary(context, rule), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                        Text(loc.timing(rule), style = MaterialTheme.typography.titleMedium)
+                                        Text(summary(context, loc, rule), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                                     }
                                     IconButton({
                                         prefs.save(rule.copy(id = UUID.randomUUID().toString()))
                                         changed()
-                                    }) { Icon(Icons.Rounded.ContentCopy, "Duplicate") }
+                                    }) { Icon(Icons.Rounded.ContentCopy, s.duplicate) }
                                     Switch(rule.enabled, {
                                         prefs.save(rule.copy(enabled = it))
                                         changed()
@@ -145,6 +147,8 @@ fun RuleEditor(initial: Rule, changed: () -> Unit, close: () -> Unit) {
     var playingName by remember { mutableStateOf("") }
     val exists = remember { prefs.rules.any { it.id == initial.id } }
     val prayer = PRAYERS.first { it.id == initial.prayer }
+    val loc = LocalLoc.current
+    val s = loc.s
 
     fun stop() {
         playing?.release()
@@ -157,7 +161,7 @@ fun RuleEditor(initial: Rule, changed: () -> Unit, close: () -> Unit) {
         uris.forEach { uri ->
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "My sound"
+                ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: s.mySound
             custom = custom + (uri.toString() to name.substringBeforeLast('.'))
             rule = rule.copy(sounds = (rule.sounds + uri.toString()).distinct())
         }
@@ -171,12 +175,12 @@ fun RuleEditor(initial: Rule, changed: () -> Unit, close: () -> Unit) {
             Modifier.verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("${prayer.kurdish} · ${prayer.english}", style = MaterialTheme.typography.headlineSmall)
+            Text(loc.prayer(prayer), style = MaterialTheme.typography.headlineSmall)
 
-            Text("When", style = MaterialTheme.typography.titleSmall)
+            Text(s.whenLabel, style = MaterialTheme.typography.titleSmall)
             val direction = rule.offset.coerceIn(-1, 1)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf(-1 to "Before", 0 to "On time", 1 to "After").forEachIndexed { index, (value, label) ->
+                listOf(-1 to s.before, 0 to s.onTime, 1 to s.after).forEachIndexed { index, (value, label) ->
                     SegmentedButton(direction == value, { rule = rule.copy(offset = if (value == 0) 0 else offsetFor(value, minutes)) }, SegmentedButtonDefaults.itemShape(index, 3)) { Text(label) }
                 }
             }
@@ -188,29 +192,28 @@ fun RuleEditor(initial: Rule, changed: () -> Unit, close: () -> Unit) {
                             minutes = it.filter(Char::isDigit).take(3)
                             rule = rule.copy(offset = offsetFor(direction, minutes))
                         },
-                        label = { Text("Minutes (1–720)") },
+                        label = { Text(s.minutesRange) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true, modifier = Modifier.weight(1f),
                     )
                     listOf(5, 10, 30).forEach { value ->
-                        FilterChip(minutes == "$value", { minutes = "$value"; rule = rule.copy(offset = offsetFor(direction, minutes)) }, { Text("$value") })
+                        FilterChip(minutes == "$value", { minutes = "$value"; rule = rule.copy(offset = offsetFor(direction, minutes)) }, { Text(loc.num(value)) })
                     }
                 }
             }
 
-            Text("Type", style = MaterialTheme.typography.titleSmall)
+            Text(s.type, style = MaterialTheme.typography.titleSmall)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 Style.entries.forEachIndexed { index, style ->
-                    SegmentedButton(rule.style == style, { rule = rule.copy(style = style) }, SegmentedButtonDefaults.itemShape(index, 2)) { Text(style.label) }
+                    SegmentedButton(rule.style == style, { rule = rule.copy(style = style) }, SegmentedButtonDefaults.itemShape(index, 2)) { Text(loc.style(style)) }
                 }
             }
             Text(
-                if (rule.style == Style.Alarm) "Rings until you stop or snooze it, even on silent, with a full-screen page."
-                else "One notification. Stays quiet if the phone is on silent.",
+                if (rule.style == Style.Alarm) s.alarmDescription else s.notifyDescription,
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Text("Sounds (choose one or more)", style = MaterialTheme.typography.titleSmall)
+            Text(s.soundsChoose, style = MaterialTheme.typography.titleSmall)
             Column {
                 (BUILT_IN_SOUNDS.keys + custom.keys).forEach { sound ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -223,58 +226,58 @@ fun RuleEditor(initial: Rule, changed: () -> Unit, close: () -> Unit) {
                                 playing = runCatching { android.media.MediaPlayer.create(context, soundUri(context, sound))?.apply { start() } }.getOrNull()
                                 playingName = sound
                             }
-                        }) { Icon(if (playingName == sound) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, "Listen") }
+                        }) { Icon(if (playingName == sound) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, s.listen) }
                         if (sound !in BUILT_IN_SOUNDS) {
                             IconButton({
                                 stop()
                                 custom = custom - sound
                                 prefs.customSounds = custom
                                 rule = rule.copy(sounds = rule.sounds - sound)
-                            }) { Icon(Icons.Rounded.Delete, "Remove sound") }
+                            }) { Icon(Icons.Rounded.Delete, s.removeSound) }
                         }
                     }
                 }
             }
-            FilledTonalButton({ pick.launch(arrayOf("audio/*")) }) { Text("Add my own sounds (adhan, music…)") }
+            FilledTonalButton({ pick.launch(arrayOf("audio/*")) }) { Text(s.addOwnSounds) }
             if (rule.sounds.size > 1) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Order.entries.forEach { order -> FilterChip(rule.order == order, { rule = rule.copy(order = order) }, { Text(order.label) }) }
+                    Order.entries.forEach { order -> FilterChip(rule.order == order, { rule = rule.copy(order = order) }, { Text(loc.order(order)) }) }
                 }
             }
 
-            Text("Volume ${rule.volume}%", style = MaterialTheme.typography.titleSmall)
+            Text(s.volume(loc.num(rule.volume)), style = MaterialTheme.typography.titleSmall)
             Slider(rule.volume.toFloat(), { rule = rule.copy(volume = it.toInt()) }, valueRange = 10f..100f)
-            Toggle("Extra loud", rule.boost, "Boosts the sound above its normal level") { rule = rule.copy(boost = it) }
-            Toggle("Rise gradually", rule.gradual) { rule = rule.copy(gradual = it) }
-            Toggle("Vibrate", rule.vibrate) { rule = rule.copy(vibrate = it) }
+            Toggle(s.extraLoud, rule.boost, s.extraLoudHint) { rule = rule.copy(boost = it) }
+            Toggle(s.riseGradually, rule.gradual) { rule = rule.copy(gradual = it) }
+            Toggle(s.vibrate, rule.vibrate) { rule = rule.copy(vibrate = it) }
 
             if (rule.style == Style.Alarm) {
-                Text("Snooze", style = MaterialTheme.typography.titleSmall)
+                Text(s.snooze, style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(1, 3, 5, 10, 15, 30).forEach { value ->
-                        FilterChip(rule.snooze == value, { rule = rule.copy(snooze = value) }, { Text("$value min") })
+                        FilterChip(rule.snooze == value, { rule = rule.copy(snooze = value) }, { Text(s.minutesShort(loc.num(value))) })
                     }
                 }
             }
 
-            Text("Repeat on", style = MaterialTheme.typography.titleSmall)
+            Text(s.repeatOn, style = MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(6, 7, 1, 2, 3, 4, 5).map(DayOfWeek::of).forEach { day ->
                     FilterChip(
                         day in rule.days,
                         { rule = rule.copy(days = if (day in rule.days) rule.days - day else rule.days + day) },
-                        { Text(day.name.take(3).lowercase().replaceFirstChar(Char::uppercase)) },
+                        { Text(loc.weekdayShort(day)) },
                     )
                 }
             }
 
             FilledTonalButton({
                 stop()
-                Ring.start(context, rule, "${prayer.kurdish} · test", "Test of ${prayer.english}: ${rule.timing.lowercase()}")
-            }, Modifier.fillMaxWidth()) { Text("Test it now") }
+                Ring.start(context, rule, s.testTitle(loc.prayer(prayer)), s.testBody(loc.prayer(prayer), loc.timing(rule)))
+            }, Modifier.fillMaxWidth()) { Text(s.testNow) }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (exists) TextButton({ prefs.delete(rule); changed(); close() }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                Button({ prefs.save(rule); changed(); close() }, Modifier.weight(1f), enabled = rule.days.isNotEmpty()) { Text("Save") }
+                if (exists) TextButton({ prefs.delete(rule); changed(); close() }) { Text(s.delete, color = MaterialTheme.colorScheme.error) }
+                Button({ prefs.save(rule); changed(); close() }, Modifier.weight(1f), enabled = rule.days.isNotEmpty()) { Text(s.save) }
             }
         }
     }

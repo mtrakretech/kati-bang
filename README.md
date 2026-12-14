@@ -8,6 +8,7 @@ Prayer times and a next-prayer countdown for Linux (GNOME) and Android, in Soran
 - Notifications at each prayer time and reminders minutes before, with its own sounds
 - Separate panel settings for each monitor
 - Android: unlimited alarms per prayer, own sounds, full-screen alarms, widget, Qibla, tasbih, prayer tracker and JSON timetable upload
+- Android: Quran reader with search, juz, bookmarks, translations and recitation; English, Arabic and Kurdish throughout; 16 fonts; updates itself from GitHub releases
 - Today view, monthly timetable with Hijri dates, and full control over what is shown
 - Kurdish and Arabic text in the Zain font
 
@@ -47,4 +48,7 @@ cargo build --release
 
 ## Credits
 
-Timetables: [Amozhgary](https://amozhgary.tv/bang). Fonts: Zain and IBM Plex Sans (SIL Open Font License).
+Timetables: [Amozhgary](https://amozhgary.tv/bang).
+Quran text: [Tanzil Project](https://tanzil.net) (Simple text, used unchanged under its terms).
+Translations (downloaded on request): [quran-api](https://github.com/fawazahmed0/quran-api). Recitations (streamed): [EveryAyah](https://everyayah.com).
+Fonts, all under the SIL Open Font License: Zain, IBM Plex Sans and IBM Plex Sans Arabic, Vazirmatn, Noto Kufi Arabic, Noto Naskh Arabic, Cairo, Rubik, Amiri Quran, Scheherazade New, Inter, Poppins, Manrope, Outfit, Plus Jakarta Sans and Lexend.
